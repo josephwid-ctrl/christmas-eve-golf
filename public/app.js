@@ -510,7 +510,9 @@
     var kind = admin.kind;
     var holes = kind === 'scramble' ? ev().scramble.holes : kind === 'alt' ? ev().alternate.holes : ev().singles.holes;
     var opensDay = new Date(d.opensAt).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
-    return '<h1>Organiser</h1><p class="muted">Only you can see this. It can change any score.</p>' +
+    var storage = !d.diskSet ? '<div class="warn"><b>Scores aren’t on a permanent disk</b>DATA_DIR isn’t set, so scores and bonus points are lost whenever the server restarts or redeploys.</div>' :
+      (d.dataSince >= d.startedAt - 5000 ? '<div class="warn"><b>Saved data was empty when the server last started</b>If this happened after a redeploy, the disk isn’t keeping data: check the disk is attached at /var/data.</div>' : '');
+    return '<h1>Organiser</h1><p class="muted">Only you can see this. It can change any score.</p>' + storage +
       '<h2>Player access</h2><div class="form"><p style="margin:0">' + (d.open ? '<b>Open.</b> Players can see the full app' + (d.forceOpen ? ' (opened early by you)' : '') + '.' :
         '<b>Countdown.</b> Players see the Christmas page and their colour until ' + esc(opensDay) + '.') + '</p>' +
       (d.forceOpen ? '<button class="btn ghost" type="button" data-admin="close">Back to the countdown</button>' :
@@ -534,7 +536,7 @@
       '<label>Score (blank clears)<input name="s" type="number" inputmode="numeric" min="1" max="15"></label></div>' +
       '<button class="btn" type="submit">Save correction</button></form>' +
       '<p class="small muted">For alternate shot, correct both partners’ entries so they match.</p>' +
-      '<h2>Player logins</h2><p class="small muted">Give each player their PIN. They pick their name and type it in. Or send them their own link, which logs them straight in.</p>' +
+      '<h2>Player logins</h2><p class="small muted">' + (d.fixedPins ? 'PINs are fixed and won’t change. ' : 'PINs aren’t fixed yet: set PLAYER_PINS in Render to stop them changing. ') + 'Give each player their PIN. They pick their name and type it in. Or send them their own link, which logs them straight in.</p>' +
       '<div class="tablewrap"><table><thead><tr><th>Player</th><th>PIN</th><th>Link</th></tr></thead><tbody>' +
       d.logins.map(function (l) {
         return '<tr><td>' + dot(l.team) + esc(l.name) + (l.captain ? ' <small class="muted">captain</small>' : '') + (l.organiser ? ' <small class="muted">organiser</small>' : '') + '</td><td class="num"><b>' + l.pin + '</b></td>' +

@@ -14,6 +14,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'golf-day.json');
 const PUBLIC = path.join(__dirname, 'public');
+const STARTED = Date.now();
 
 /* ---------- saved data ---------- */
 function freshScores() { return { scramble: {}, alt: {}, single: {} }; }
@@ -23,11 +24,21 @@ function newPin(used) {
   used.add(pin);
   return pin;
 }
+function parsePins(text) {
+  if (!text) return null;
+  const out = {};
+  text.split(/[,\s]+/).filter(Boolean).forEach(pair => { const [id, pin] = pair.split('='); if (id && pin) out[id.trim()] = pin.trim(); });
+  const pins = ev.players.map(p => out[p.id]);
+  const ok = pins.every(x => /^\d{4}$/.test(x || '')) && new Set(pins).size === pins.length;
+  if (!ok) { console.error('PLAYER_PINS is set but not valid: it needs a different 4-digit PIN for every player id. Ignoring it.'); return null; }
+  return out;
+}
 function load() {
   let db = null;
   try { db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch (e) { /* first run */ }
   db = db || {};
   db.version = db.version || 1;
+  db.createdAt = db.createdAt || Date.now();
   db.scores = db.scores || freshScores();
   db.locked = !!db.locked;
   db.forceOpen = !!db.forceOpen;
@@ -41,6 +52,16 @@ function load() {
   });
   if (process.env.ADMIN_KEY) db.auth.adminKey = process.env.ADMIN_KEY;
   if (!db.auth.adminKey) db.auth.adminKey = crypto.randomBytes(12).toString('base64url');
+  // Fixed PINs from the PLAYER_PINS setting ("joe=1234,enda=5678,..."): they never
+  // change, even if the saved data is lost. Private links are then fixed too.
+  const fixed = parsePins(process.env.PLAYER_PINS);
+  if (fixed) {
+    ev.players.forEach(p => {
+      db.auth.players[p.id].pin = fixed[p.id];
+      if (process.env.ADMIN_KEY) db.auth.players[p.id].token = crypto.createHmac('sha256', process.env.ADMIN_KEY).update('link:' + p.id).digest('base64url').slice(0, 24);
+    });
+  }
+  db.fixedPins = !!fixed;
   if (process.env.OPEN_NOW === '1') db.forceOpen = true;
   return db;
 }
@@ -253,7 +274,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/admin/overview') {
         const o = origin(req);
         return send(res, 200, {
-          locked: db.locked, forceOpen: db.forceOpen, open: isOpen(), opensAt: ev.opensAt,
+          locked: db.locked, forceOpen: db.forceOpen, fixedPins: db.fixedPins, diskSet: !!process.env.DATA_DIR, dataSince: db.createdAt, startedAt: STARTED, open: isOpen(), opensAt: ev.opensAt,
           tvLink: o + '/#/tv/' + db.auth.adminKey,
           log: db.log.slice(-300).reverse(),
           logins: ev.players.map(pl => ({ id: pl.id, name: pl.name, team: pl.team, captain: !!captainOf(pl.id), organiser: isOrganiser(pl.id),
@@ -332,6 +353,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
+  console.log('Saving data to ' + DATA_FILE + (Date.now() - db.createdAt < 60000 ? ' (new file: no earlier data found)' : ' (earlier data found, kept)'));
+  console.log('PINs: ' + (db.fixedPins ? 'fixed by PLAYER_PINS' : 'saved with the data'));
   console.log('Christmas Eve Golf running on port ' + PORT + (isOpen() ? ' (open to everyone)' : ' (countdown until ' + ev.opensAt + ')'));
   const joe = (ev.organisers || [])[0];
   if (joe) console.log('Organiser ' + playerById(joe).name + ' PIN: ' + db.auth.players[joe].pin);

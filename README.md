@@ -75,6 +75,7 @@ node server.js
 | `DATA_DIR` | Where scores, PINs and logins are saved (default `./data`) |
 | `ADMIN_KEY` | Key for the clubhouse screen link |
 | `OPEN_NOW=1` | Opens the app to everyone straight away |
+| `PLAYER_PINS` | Fixed PINs in the form `joe=PIN,enda=PIN,...`, with a different 4-digit PIN for every player id. PINs and private links then never change, even if saved data is lost. Keep this in Render's settings, never in the code. |
 
 Run the tests with `npm test`.
 
