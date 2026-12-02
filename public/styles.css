@@ -50,7 +50,7 @@ h2 { font-size: 24px; margin-top: 28px; margin-bottom: 10px; }
 .sync.wait { background: #fff; color: var(--green); }
 .tabs {
   position: fixed; bottom: 0; left: 0; right: 0; z-index: 20;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   background: var(--card); border-top: 1px solid var(--line);
   padding-bottom: var(--safe-b);
 }
@@ -307,3 +307,33 @@ td:first-child { white-space: nowrap; }
 .tcard ul { list-style: none; margin: 8px 0 0; padding: 0; font-weight: 600; font-size: 16px; }
 .tcard li { padding: 2px 0; }
 .tcard small { font-size: 12px; font-weight: 600; opacity: .85; }
+
+/* chat */
+.tabs a { position: relative; }
+.badge { display: inline-block; min-width: 18px; padding: 1px 5px; border-radius: 99px; background: #c8352b; color: #fff; font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
+.tabs .badge { position: absolute; top: 6px; right: 4px; }
+.badge[hidden] { display: none; }
+.chatbtn { position: relative; }
+.chatbtn .badge { margin-left: 8px; font-size: 13px; vertical-align: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+body.chatting { padding-bottom: calc(140px + var(--safe-b)); }
+body.chatting:has(#tabs[hidden]) { padding-bottom: calc(84px + var(--safe-b)); }
+.chathead { margin-bottom: 8px; }
+.msgs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.msg { max-width: 82%; align-self: flex-start; margin-top: 10px; }
+.msg.grouped { margin-top: 2px; }
+.msg.mine { align-self: flex-end; text-align: right; }
+.msg .who { font-size: 13px; font-weight: 700; color: var(--muted); margin: 0 0 3px 4px; }
+.msg .org { font-size: 11px; font-weight: 700; color: var(--green); background: var(--green-soft); border-radius: 6px; padding: 0 5px; }
+.bubble { display: inline-block; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px 16px 16px 4px; padding: 8px 12px; font-size: 16px; line-height: 1.35; white-space: normal; word-wrap: break-word; overflow-wrap: anywhere; }
+.msg.mine .bubble { background: var(--green); color: #fff; border-color: var(--green); border-radius: 16px 16px 4px 16px; }
+.msg.pending .bubble { opacity: .65; }
+.msg .meta { font-size: 11px; color: var(--muted); margin: 2px 6px 0; }
+.msg .del { background: none; border: 0; padding: 4px 2px; color: var(--muted); text-decoration: underline; font-size: 11px; cursor: pointer; }
+.day { align-self: center; margin: 14px 0 2px; }
+.day span { font-size: 12px; font-weight: 700; color: var(--muted); background: var(--green-soft); border-radius: 99px; padding: 2px 10px; }
+.chatempty { text-align: center; margin-top: 40px; }
+.composer { position: fixed; left: 0; right: 0; bottom: calc(57px + var(--safe-b)); z-index: 19; display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px; background: var(--paper); border-top: 1px solid var(--line); max-width: 600px; margin: 0 auto; }
+body:has(#tabs[hidden]) .composer { bottom: 0; padding-bottom: calc(8px + var(--safe-b)); }
+.composer textarea { flex: 1; font: inherit; font-size: 16px; min-height: 44px; max-height: 140px; resize: none; border: 1px solid var(--muted); border-radius: 22px; padding: 10px 14px; background: #fff; color: var(--ink); }
+.composer .send { min-height: 44px; border: 0; border-radius: 22px; padding: 0 18px; background: var(--green); color: #fff; font-weight: 700; font-size: 16px; cursor: pointer; }

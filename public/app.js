@@ -13,6 +13,9 @@
   var roster = LS.get('roster', null);        // names for the login list
   var queue = LS.get('queue', []);            // scores saved on this phone, not yet synced
   var cqueue = LS.get('cqueue', []);          // contest entries saved on this phone, not yet sent
+  var chat = LS.get('chat', []);              // group chat messages
+  var chatOut = LS.get('chatOut', []);        // messages typed with no signal, waiting to send
+  var lastRead = LS.get('chatRead', 0);
   var clockOffset = 0;                        // server time minus phone time
   var online = navigator.onLine;
   var live = false;
@@ -144,7 +147,7 @@
     });
   }
   function flush() {
-    flushContests();
+    flushContests(); flushChat();
     if (syncing || !queue.length || !auth || !auth.token) { setSync(); return; }
     syncing = true; setSync();
     api('/api/scores', { method: 'POST', body: { entries: queue.slice(0, 100) } }).then(function (res) {
@@ -185,6 +188,12 @@
       try { setState(JSON.parse(m.data)); } catch (e) {}
       flush();
     });
+    es.addEventListener('chat', function (m) { try { addChat(JSON.parse(m.data)); } catch (e) {} });
+    es.addEventListener('chatdel', function (m) {
+      try { var id = JSON.parse(m.data).id; chat = chat.filter(function (x) { return x.id !== id; }); saveChat(); if (route().name === 'chat') render(); updateBadge(); } catch (e) {}
+    });
+    es.addEventListener('chatclear', function () { chat = []; saveChat(); if (route().name === 'chat') render(); updateBadge(); });
+    es.addEventListener('open', function () { if (auth && auth.token) { loadChat(); flushChat(); } });
     es.onerror = function () { live = false; setSync(); };
   }
   window.addEventListener('online', function () { online = true; connect(); flush(); });
@@ -194,11 +203,90 @@
 
   function logout(keepQueue) {
     auth = null; state = null; LS.set('auth', null); LS.set('state', null);
+    chat = []; chatOut = []; LS.set('chat', []); LS.set('chatOut', []);
     if (!keepQueue) { queue = []; LS.set('queue', []); }
     if (es) { es.close(); es = null; }
     ui = { seg: null, hole: {}, draft: {}, loginPlayer: null, pin: '', loginErr: '', info: false };
     location.hash = '#/login';
     render();
+  }
+
+  /* ---------- group chat ---------- */
+  function saveChat() { LS.set('chat', chat.slice(-300)); LS.set('chatOut', chatOut); }
+  function unread() { var mid = me() && me().id; return chat.filter(function (m) { return m.at > lastRead && m.pid !== mid; }).length; }
+  function markRead() { if (chat.length) { lastRead = Math.max(lastRead, chat[chat.length - 1].at); LS.set('chatRead', lastRead); } }
+  function updateBadge() {
+    var n = unread(), b = document.getElementById('chatbadge');
+    if (b) { b.hidden = !n; b.textContent = n > 99 ? '99+' : n; }
+    var hb = document.getElementById('homechatbadge'); if (hb) { hb.hidden = !n; hb.textContent = n + ' new'; }
+  }
+  function loadChat() {
+    if (!auth || !auth.token) return;
+    api('/api/chat').then(function (r) {
+      chat = r.messages; saveChat();
+      if (route().name === 'chat') { markRead(); render(); scrollChat(true); } else updateBadge();
+    }).catch(function () {});
+  }
+  function addChat(m) {
+    if (chat.some(function (x) { return x.id === m.id; })) return;
+    chat.push(m);
+    chatOut = chatOut.filter(function (o) { return o.cid !== m.cid; });
+    saveChat();
+    if (route().name === 'chat' && !document.hidden) { var near = nearBottom(); markRead(); render(); scrollChat(near || (me() && m.pid === me().id)); }
+    else updateBadge();
+  }
+  function flushChat() {
+    if (!chatOut.length || !auth || !auth.token || flushChat.busy) return;
+    flushChat.busy = true;
+    var o = chatOut[0];
+    api('/api/chat', { method: 'POST', body: { text: o.text, cid: o.cid } }).then(function (r) {
+      flushChat.busy = false; addChat(r.message);
+      chatOut = chatOut.filter(function (x) { return x.cid !== o.cid; }); saveChat(); flushChat();
+    }).catch(function (err) {
+      flushChat.busy = false;
+      if (err.status === 429) { setTimeout(flushChat, 1500); return; }
+      if (err.status) { chatOut.shift(); saveChat(); toast('Message not sent: ' + err.message); render(); }
+    });
+  }
+  function sendChat(text) {
+    text = text.trim();
+    if (!text) return;
+    chatOut.push({ cid: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), text: text.slice(0, 500), at: now() });
+    ui.chatDraft = ''; saveChat(); render(); scrollChat(true); flushChat();
+  }
+  function nearBottom() { return window.innerHeight + window.scrollY >= document.body.scrollHeight - 140; }
+  function scrollChat(force) { if (force) requestAnimationFrame(function () { window.scrollTo(0, document.body.scrollHeight); }); }
+  function chatTime(t) { return new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
+  function chatDay(t) {
+    var d = new Date(t), today = new Date(now());
+    if (d.toDateString() === today.toDateString()) return 'Today';
+    var y = new Date(now() - 86400000); if (d.toDateString() === y.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  }
+  function chatView() {
+    var mid = me().id, canDelete = me().organiser;
+    var all = chat.concat(chatOut.map(function (o) { return { id: 'out-' + o.cid, pid: mid, name: me().name, text: o.text, at: o.at, pending: true }; }));
+    var html = '<div class="chathead"><h1>Chat</h1><p class="muted small">Everyone in the group can see these messages.' + (full() ? '' : ' Teams aren’t shown until 23 December.') + '</p></div>';
+    if (!all.length) html += '<p class="muted chatempty">No messages yet. Say hello!</p>';
+    var lastDay = '', prev = null;
+    html += '<ol class="msgs">' + all.map(function (m) {
+      var day = chatDay(m.at), out = '';
+      if (day !== lastDay) { out += '<li class="day"><span>' + day + '</span></li>'; lastDay = day; prev = null; }
+      var mine = m.pid === mid;
+      var grouped = prev && prev.pid === m.pid && m.at - prev.at < 5 * 60000;
+      var p = full() && ev().players.find(function (x) { return x.id === m.pid; });
+      out += '<li class="msg' + (mine ? ' mine' : '') + (grouped ? ' grouped' : '') + (m.pending ? ' pending' : '') + '">' +
+        (grouped || mine ? '' : '<div class="who">' + (p ? dot(p.team) : '') + esc(m.name) + (m.organiser ? ' <span class="org">organiser</span>' : '') + '</div>') +
+        '<div class="bubble">' + esc(m.text).replace(/\n/g, '<br>') + '</div>' +
+        '<div class="meta">' + (m.pending ? 'Waiting for signal…' : chatTime(m.at)) +
+        ((mine || canDelete) && !m.pending ? ' · <button type="button" class="del" data-delmsg="' + m.id + '">Delete</button>' : '') + '</div></li>';
+      prev = m;
+      return out;
+    }).join('') + '</ol>';
+    html += '<form class="composer" id="chatform"><label for="chatin" class="sr">Message</label>' +
+      '<textarea id="chatin" name="text" rows="1" maxlength="500" placeholder="Message everyone" enterkeyhint="send"></textarea>' +
+      '<button type="submit" class="send" aria-label="Send">Send</button></form>';
+    return html;
   }
 
   /* ---------- GPS: a few readings, averaged ---------- */
@@ -399,6 +487,7 @@
       html += '<a class="btn" href="#/card">Enter my scores</a><a class="btn ghost" href="#/board">Leaderboard</a>' +
         (m.organiser ? '<a class="btn ghost" href="#/admin">Organiser tools</a>' : '');
     }
+    html += '<a class="btn ghost chatbtn" href="#/chat">Group chat <span class="badge" id="homechatbadge"' + (unread() ? '' : ' hidden') + '>' + unread() + ' new</span></a>';
     html += '<button class="linkbtn" type="button" data-act="logout">Log out</button>';
     return html;
   }
@@ -678,7 +767,9 @@
         return '<li><b>' + tm + '</b> ' + esc(x.by) + ': ' + esc(x.what) + (x.hole ? ', hole ' + x.hole + ' ' + (x.from === null ? '' : x.from + ' → ') + (x.to === null ? 'cleared' : x.to) : '') + '</li>';
       }).join('') : '<li class="muted">Nothing yet.</li>') + '</ul>' +
       '<h2>Start again</h2><div class="form"><p style="margin:0" class="small">Clears every score and bonus award. A backup copy is kept on the server.</p>' +
-      '<button class="btn danger" type="button" data-admin="reset">Clear all scores</button></div>';
+      '<button class="btn danger" type="button" data-admin="reset">Clear all scores</button></div>' +
+      '<h2>Chat</h2><div class="form"><p style="margin:0" class="small">You can delete any message from the Chat screen. This clears all of them.</p>' +
+      '<button class="btn ghost" type="button" data-admin="chatclear">Clear the chat</button></div>';
   }
 
   /* ---------- router ---------- */
@@ -696,7 +787,7 @@
     document.body.classList.toggle('tv', tv);
     document.body.classList.toggle('xmas', !tv && (r.name === 'home' || r.name === 'login' || !auth));
     document.getElementById('tabs').hidden = !(auth && auth.token && isFull);
-    var tab = { home: 'home', board: 'board', matches: 'matches', card: 'card' }[r.name] || '';
+    var tab = { home: 'home', board: 'board', matches: 'matches', card: 'card', chat: 'chat' }[r.name] || '';
     document.querySelectorAll('.tabs a').forEach(function (a) {
       if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
@@ -705,15 +796,27 @@
     if (tv) html = isFull ? leaderboard(true) : '<h1>Loading…</h1>';
     else if (!auth || !auth.token) html = loginView();
     else if (!state) html = '<p class="muted">Loading…</p>';
+    else if (r.name === 'chat' && m) html = chatView();
     else if (r.name === 'admin' && m && m.organiser && isFull) html = adminView();
     else if (!isFull || r.name === 'home' || r.name === 'login' || r.name === 'admin') html = homeView();
     else if (r.name === 'matches') html = matchesView();
     else if (r.name === 'board') html = leaderboard(false);
     else if (r.name === 'card') html = cardView();
     else html = homeView();
+    document.body.classList.toggle('chatting', r.name === 'chat');
+    // keep anything half-typed when live updates redraw the page
+    var keep = {}, focusId = document.activeElement && app.contains(document.activeElement) ? document.activeElement.id || document.activeElement.name : null, sel = null;
+    var here = r.name + '/' + (r.arg || ''), same = render.last === here; render.last = here;
+    if (!same) focusId = null;
+    if (same) app.querySelectorAll('input, textarea').forEach(function (el) { if (el.type !== 'submit' && el.id !== 'chatin' && (el.id || el.name)) keep[el.id || el.name] = el.value; });
+    if (focusId && document.activeElement.selectionStart !== undefined) { try { sel = [document.activeElement.selectionStart, document.activeElement.selectionEnd]; } catch (e) {} }
     var y = window.scrollY;
     app.innerHTML = html;
+    Object.keys(keep).forEach(function (k) { var el = document.getElementById(k) || app.querySelector('[name="' + k + '"]'); if (el && keep[k] !== '' && el.value === '' ) el.value = keep[k]; });
+    var ci = document.getElementById('chatin'); if (ci && ui.chatDraft && !ci.value) ci.value = ui.chatDraft;
+    if (focusId) { var f = document.getElementById(focusId) || app.querySelector('[name="' + focusId + '"]'); if (f) { f.focus({ preventScroll: true }); if (sel) try { f.setSelectionRange(sel[0], sel[1]); } catch (e) {} } }
     window.scrollTo(0, y);
+    updateBadge();
   }
   var lastRoute = null;
   function onHash() {
@@ -740,7 +843,11 @@
     if (!auth && !(r.name === 'tv')) loadRoster();
     var key = r.name + '/' + (r.arg || '');
     render();
-    if (key !== lastRoute) { window.scrollTo(0, 0); app.focus({ preventScroll: true }); lastRoute = key; }
+    if (key !== lastRoute) {
+      lastRoute = key;
+      if (r.name === 'chat') { markRead(); updateBadge(); loadChat(); scrollChat(true); }
+      else { window.scrollTo(0, 0); app.focus({ preventScroll: true }); }
+    }
   }
   window.addEventListener('hashchange', onHash);
 
@@ -807,6 +914,16 @@
         .catch(function () { prompt('Copy this link', txt); });
       return;
     }
+    if (d.delmsg) {
+      if (!confirm('Delete this message for everyone?')) return;
+      api('/api/chat/delete', { method: 'POST', body: { id: d.delmsg } }).catch(function (er) { toast(er.status ? er.message : 'No signal. Try again in a moment.'); });
+      return;
+    }
+    if (d.admin === 'chatclear') {
+      if (!confirm('Clear every chat message for everyone? This can’t be undone.')) return;
+      api('/api/admin/chat-clear', { method: 'POST' }).then(function () { toast('Chat cleared'); }).catch(function (er) { toast(er.message); });
+      return;
+    }
     if (d.adminCt) {
       if ((d.adminCt === 'remove' || d.adminCt === 'clear-tee') && !confirm(d.adminCt === 'remove' ? 'Remove this entry?' : 'Clear the tee position?')) return;
       api('/api/contest', { method: 'POST', body: { contest: d.cid, action: d.adminCt, player: d.pid } }).then(function (res) { setState(res.state); toast('Done'); })
@@ -839,10 +956,19 @@
       api('/api/admin/reset', { method: 'POST', body: { confirm: 'RESET' } }).then(function () { toast('All scores cleared'); loadAdmin(); }).catch(function (er) { toast(er.message); });
     }
   });
+  app.addEventListener('input', function (e) {
+    if (e.target.id !== 'chatin') return;
+    ui.chatDraft = e.target.value;
+    e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px';
+  });
+  app.addEventListener('keydown', function (e) {
+    if (e.target.id === 'chatin' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); document.getElementById('chatform').requestSubmit(); }
+  });
   app.addEventListener('change', function (e) { if (e.target.id === 'fixkind') { admin.kind = e.target.value; render(); } });
   app.addEventListener('submit', function (e) {
     e.preventDefault();
     var f = new FormData(e.target);
+    if (e.target.id === 'chatform') { var ta = document.getElementById('chatin'); var txt = ta.value; ta.value = ''; ui.chatDraft = ''; sendChat(txt); var nta = document.getElementById('chatin'); if (nta) { nta.value = ''; nta.style.height = ''; nta.focus(); } return; }
     if (e.target.id === 'pinform') {
       var feet = Number(f.get('ft') || 0) + Number(f.get('in') || 0) / 12;
       if (!(feet > 0)) { toast('Enter how far your ball is from the hole.'); return; }
@@ -862,5 +988,5 @@
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
   if (!auth && route().name !== 'tv' && route().name !== 'k') location.replace('#/login');
   onHash();
-  if (auth && auth.token) { refresh(); connect(); }
+  if (auth && auth.token) { refresh(); connect(); loadChat(); }
 })();

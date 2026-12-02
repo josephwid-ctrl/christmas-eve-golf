@@ -14,6 +14,15 @@ A small web app for a one-day, four-team golf event on Thursday 24 December. The
 
 **Joe W is the organiser.** He sees the full app at any time and gets the organiser tools. To add another organiser, put their id in `organisers` in `event.js`.
 
+## Group chat
+
+Everyone who logs in can chat from the **Chat** tab, or from the **Group chat** button on the home page during the countdown.
+
+- **Live:** messages appear straight away on every phone, with an unread count on the tab.
+- **No signal:** messages wait on the phone and send when signal returns.
+- **Teams stay secret:** during the countdown only names show; from 23 December names show their team colour.
+- **Deleting:** players can delete their own messages, and Joe can delete any message or clear the whole chat from the organiser page.
+
 ## The course
 
 Rookwood Golf Course, Horsham. Everyone who logs in sees it on the home page, including during the countdown. It shows the address, directions and phone, plus a hole-by-hole guide with par, yardage and stroke index for each hole. The scorecard shows the par, yards and stroke index for the hole being entered, and the scramble shows the score against par. Course details live under `course` in `event.js`. The hole data comes from published scorecards for the yellow tees; to show another set of tees, change `tee` there.

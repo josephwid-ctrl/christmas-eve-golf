@@ -46,6 +46,7 @@ function load() {
   db.log = db.log || [];
   db.bonus = db.bonus || [];
   db.contests = db.contests || freshContests();
+  db.chat = db.chat || [];
   db.auth = db.auth || {};
   db.auth.players = db.auth.players || {};
   const used = new Set(Object.values(db.auth.players).map(p => p.pin));
@@ -117,6 +118,11 @@ function broadcast() {
   });
 }
 setInterval(() => clients.forEach(c => { try { c.res.write(': ping\n\n'); } catch (e) { clients.delete(c); } }), 20000);
+function broadcastChat(type, data) {
+  const msg = 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n';
+  clients.forEach(c => { if (c.who.kind !== 'player') return; try { c.res.write(msg); } catch (e) { clients.delete(c); } });
+}
+const chatTimes = new Map();
 // Push the opening to everyone the moment it happens.
 let wasOpen = isOpen();
 setInterval(() => { const o = isOpen(); if (o !== wasOpen) { wasOpen = o; broadcast(); } }, 5000);
@@ -334,6 +340,42 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { error: 'Unknown action.' });
     }
 
+    // Group chat: every logged-in player. Names only, so nothing gives teams away.
+    if (p === '/api/chat' && req.method === 'GET') {
+      if (!w) return send(res, 401, { error: 'Log in to continue.' });
+      return send(res, 200, { messages: db.chat.slice(-300) });
+    }
+    if (p === '/api/chat' && req.method === 'POST') {
+      if (!w || w.kind !== 'player') return send(res, 401, { error: 'Log in to chat.' });
+      const b = await readBody(req);
+      const text = String(b.text || '').replace(/\s+$/g, '').replace(/^\s+/g, '').slice(0, 500);
+      if (!text) return send(res, 400, { error: 'Type a message first.' });
+      const cid = String(b.cid || '').slice(0, 40);
+      const dupe = cid && db.chat.find(m => m.cid === cid && m.pid === w.player.id);
+      if (dupe) return send(res, 200, { message: dupe });           // resent after being offline
+      const now = Date.now();
+      const times = (chatTimes.get(w.player.id) || []).filter(t => now - t < 60000);
+      if (times.length >= 20 || (times.length && now - times[times.length - 1] < 700)) return send(res, 429, { error: 'Slow down a little. Try again in a moment.' });
+      times.push(now); chatTimes.set(w.player.id, times);
+      const m = { id: crypto.randomBytes(6).toString('hex'), cid, pid: w.player.id, name: w.player.name, organiser: w.organiser, text, at: now };
+      db.chat.push(m);
+      if (db.chat.length > 1000) db.chat.shift();
+      save();
+      broadcastChat('chat', m);
+      return send(res, 200, { message: m });
+    }
+    if (p === '/api/chat/delete' && req.method === 'POST') {
+      if (!w) return send(res, 401, { error: 'Log in to continue.' });
+      const b = await readBody(req);
+      const m = db.chat.find(x => x.id === b.id);
+      if (!m) return send(res, 404, { error: 'That message was already deleted.' });
+      if (!(w.organiser || (w.kind === 'player' && m.pid === w.player.id))) return send(res, 401, { error: 'You can only delete your own messages.' });
+      db.chat = db.chat.filter(x => x.id !== b.id);
+      save();
+      broadcastChat('chatdel', { id: b.id });
+      return send(res, 200, { ok: true });
+    }
+
     if (p.startsWith('/api/admin/')) {
       if (!w || !w.organiser) return send(res, 401, { error: 'Only the organiser can do that.' });
       const by = w.kind === 'player' ? w.player.name + ' (organiser)' : 'Organiser';
@@ -404,6 +446,13 @@ const server = http.createServer(async (req, res) => {
         db.contests = freshContests();
         db.log.push({ at: Date.now(), by, what: 'Cleared all scores, bonus points and contests (backup saved)' });
         changed();
+        return send(res, 200, { ok: true });
+      }
+      if (p === '/api/admin/chat-clear' && req.method === 'POST') {
+        db.chat = [];
+        db.log.push({ at: Date.now(), by, what: 'Cleared the chat' });
+        save();
+        broadcastChat('chatclear', {});
         return send(res, 200, { ok: true });
       }
       if (p === '/api/admin/export.csv') {
