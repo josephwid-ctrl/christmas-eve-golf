@@ -10,8 +10,7 @@
     // Players can use the app from this moment (UK time; GMT in December).
     opensAt: '2026-12-23T00:00:00Z',
     eventDate: '2026-12-24',
-    // First tee time. Set it to show a countdown to tee-off once the app opens.
-    teeTime: null,
+    // Each team's tee time is set on its team below (24-hour clock, UK time).
     // Organisers: see everything at any time and get the organiser tools.
     organisers: ['joe'],
     // Course details: shown to everyone who logs in, countdown included.
@@ -52,10 +51,10 @@
       ]
     },
     teams: [
-      { id: 'red', name: 'Red', colour: '#c8352b', ink: '#ffffff', captain: 'td' },
-      { id: 'blue', name: 'Blue', colour: '#1f56c2', ink: '#ffffff', captain: 'pat' },
-      { id: 'black', name: 'Black', colour: '#141618', ink: '#ffffff', captain: 'tim' },
-      { id: 'white', name: 'White', colour: '#ffffff', ink: '#141618', captain: 'jake' }
+      { id: 'red', tee: '08:32', name: 'Red', colour: '#c8352b', ink: '#ffffff', captain: 'td' },
+      { id: 'blue', tee: '08:24', name: 'Blue', colour: '#1f56c2', ink: '#ffffff', captain: 'pat' },
+      { id: 'black', tee: '08:48', name: 'Black', colour: '#141618', ink: '#ffffff', captain: 'tim' },
+      { id: 'white', tee: '08:40', name: 'White', colour: '#ffffff', ink: '#141618', captain: 'jake' }
     ],
     players: [
       { id: 'joe', name: 'Joe W', team: 'red' },

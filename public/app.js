@@ -39,6 +39,15 @@
     if (!h) return '';
     return '<div class="holeline">Par ' + h.par + ' · ' + h.yds[c.tee] + ' yds · Stroke index ' + h.si + '</div>';
   }
+  function teeLabel(t) { var p = t.split(':'), h = Number(p[0]); return (h % 12 || 12) + ':' + p[1] + (h < 12 ? 'am' : 'pm'); }
+  function teeAt(t) { return Date.parse(state.eventDate + 'T' + t + ':00Z'); } // UK is on GMT in December
+  function mark(v, par) {
+    if (typeof v !== 'number') return v === undefined || v === null ? '' : v;
+    var n = S.scoreName(v, par);
+    return '<span class="sc sc-' + n.key + '" title="' + n.name + '">' + v + '</span>';
+  }
+  function nameOf(v, par) { var n = S.scoreName(v, par); return n ? n.name : ''; }
+  var legend = '<p class="legend small muted"><span class="sc sc-eagle">2</span> Eagle <span class="sc sc-birdie">3</span> Birdie <span class="sc sc-par">4</span> Par <span class="sc sc-bogey">5</span> Bogey <span class="sc sc-double">6</span> Double+</p>';
   function vsPar(strokes, par) { var d = strokes - par; return d === 0 ? 'level' : d > 0 ? '+' + d : '−' + Math.abs(d); }
   function courseCard() {
     var c = course();
@@ -251,6 +260,12 @@
           'That’s when you’ll see your teammates, the draw and your scorecard.') + '</p></section>';
     }
 
+    if (t.tee) {
+      html += '<section class="xcard tee"><span class="muted small">Your tee time</span><b class="teetime num">' + teeLabel(t.tee) + '</b>' +
+        '<p>Thursday 24 December at ' + esc(state.course ? state.course.name : 'the course') + '. Get there in good time to warm up.</p>' +
+        (open && teeAt(t.tee) > now() ? '<div id="teeoff">' + countdownTiles(teeAt(t.tee)) + '</div>' : '') + '</section>';
+    }
+
     var shirt = t.id === 'black' ? 'black' : t.id === 'white' ? 'white' : t.name.toLowerCase();
     html += '<section class="xcard colour"><div class="swatch ' + t.id + '" style="background:' + t.colour + '"></div>' +
       '<div class="ctext"><span class="muted small">Your team colour</span><b>' + esc(t.name) + '</b></div>' +
@@ -268,9 +283,9 @@
         html += '<section class="xcard"><h2>Team ' + esc(t.name) + '</h2><ul class="mates">' + mates.map(function (p) {
           return '<li>' + esc(p.name) + (p.id === cap ? ' <span class="muted small">captain</span>' : '') + (p.id === m.id ? ' <span class="muted small">you</span>' : '') + '</li>';
         }).join('') + '</ul></section>';
-        if (state.teeTime && Date.parse(state.teeTime) > now()) {
-          html += '<section class="xcard"><h2>Tee-off in</h2><div id="teeoff">' + countdownTiles(Date.parse(state.teeTime)) + '</div></section>';
-        }
+        html += '<section class="xcard"><h2>Tee times</h2><ul class="tees">' + ev().teams.slice().sort(function (x, y) { return x.tee < y.tee ? -1 : 1; }).map(function (x) {
+          return '<li' + (x.id === t.id ? ' class="mine"' : '') + '>' + dot(x.id) + esc(x.name) + '<b class="num">' + teeLabel(x.tee) + '</b></li>';
+        }).join('') + '</ul></section>';
       }
       html += '<a class="btn" href="#/card">Enter my scores</a><a class="btn ghost" href="#/board">Leaderboard</a>' +
         (m.organiser ? '<a class="btn ghost" href="#/admin">Organiser tools</a>' : '');
@@ -287,7 +302,7 @@
       if (state.phase !== 'open' && now() >= Date.parse(state.opensAt)) refresh();
     }
     var tee = document.getElementById('teeoff');
-    if (tee && state.teeTime) tee.innerHTML = countdownTiles(Date.parse(state.teeTime));
+    if (tee && state.me && state.me.team.tee) tee.innerHTML = countdownTiles(teeAt(state.me.team.tee));
   }, 1000);
 
   /* ---------- leaderboard and matches ---------- */
@@ -310,12 +325,12 @@
     if (tv) return html;
 
     html += '<h2>Scramble · holes 1–6</h2><div class="tablewrap"><table><thead><tr><th>Team</th>' +
-      ev().scramble.holes.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '<th>Total</th><th>Pts</th></tr></thead><tbody>' +
+      ev().scramble.holes.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '<th>Tot</th><th>Pts</th></tr></thead><tbody>' +
       '<tr class="parrow"><td>Par</td>' + ev().scramble.holes.map(function (h) { return '<td>' + parOf(h) + '</td>'; }).join('') +
       '<td>' + ev().scramble.holes.reduce(function (a, h) { return a + parOf(h); }, 0) + '</td><td></td></tr>' +
       st.scramble.teams.map(function (t) {
         return '<tr><td>' + dot(t.id) + esc(team(t.id).name) + '</td>' +
-          ev().scramble.holes.map(function (h) { return '<td>' + (t.holes[h] !== undefined ? t.holes[h] : '–') + '</td>'; }).join('') +
+          ev().scramble.holes.map(function (h) { return '<td>' + (t.holes[h] !== undefined ? mark(t.holes[h], parOf(h)) : '–') + '</td>'; }).join('') +
           '<td><b>' + (t.played ? t.total : '–') + '</b></td><td>' + fmt(t.points) + '</td></tr>';
       }).join('') + '</tbody></table></div>' +
       '<p class="small muted">' + (st.scramble.final ? 'Scramble complete. Points are final.' :
@@ -384,8 +399,8 @@
   function holePicker(kind, holes, cell) {
     return '<div class="holes" role="group" aria-label="Holes">' + holes.map(function (h) {
       var c = cell(h);
-      return '<button type="button" data-hole="' + h + '" aria-pressed="' + (ui.hole[kind] === h) + '" class="' + (c.cls || '') + '" aria-label="Hole ' + h + (c.v !== '' ? ', ' + c.v : '') + '">' +
-        '<small>' + h + '</small><b>' + c.v + '</b></button>';
+      return '<button type="button" data-hole="' + h + '" aria-pressed="' + (ui.hole[kind] === h) + '" class="' + (c.cls || '') + '" aria-label="Hole ' + h + (typeof c.v === 'number' ? ', ' + c.v + ', ' + nameOf(c.v, parOf(h)) : '') + '">' +
+        '<small>' + h + '</small><b>' + mark(c.v, parOf(h)) + '</b></button>';
     }).join('') + '</div>';
   }
   function stepper(kind, hole, start) {
@@ -393,7 +408,8 @@
     if (ui.draft[k] === undefined) ui.draft[k] = start;
     return '<div class="stepper"><button type="button" data-step="-1" aria-label="One less">−</button>' +
       '<output aria-live="polite">' + ui.draft[k] + '</output>' +
-      '<button type="button" data-step="1" aria-label="One more">+</button></div>';
+      '<button type="button" data-step="1" aria-label="One more">+</button></div>' +
+      '<div class="sname ' + S.scoreName(ui.draft[k], parOf(hole)).key + '" id="sname">' + nameOf(ui.draft[k], parOf(hole)) + '</div>';
   }
   function scrambleSection(pid, t, sc, can) {
     var holes = ev().scramble.holes;
@@ -411,6 +427,11 @@
       stepper('scramble', h, cur ? cur.s : parOf(h)) +
       '<button class="btn" type="button" data-save="scramble">' + (cur ? 'Update hole ' + h : 'Save hole ' + h) + '</button>' +
       (cur ? '<button class="linkbtn" type="button" data-clear="scramble">Clear hole ' + h + '</button>' : '') + '</div>';
+    html += '<h2>Card</h2><div class="tablewrap"><table><thead><tr><th>Hole</th><th>Par</th><th>Score</th><th></th></tr></thead><tbody>' +
+      holes.map(function (x) {
+        var v = mine[x] ? mine[x].s : null;
+        return '<tr><td>' + x + '</td><td class="muted">' + parOf(x) + '</td><td>' + (v === null ? '–' : mark(v, parOf(x))) + '</td><td class="small">' + (v === null ? '' : nameOf(v, parOf(x))) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' + legend;
     return html + pendingNote();
   }
   function matchSection(pid, sec, sc) {
@@ -461,10 +482,10 @@
       (hr.winner ? ' · ' + (hr.winner === 'halved' ? 'Hole halved' : hr.winner === mySide ? 'You won the hole' : 'You lost the hole') : '') + '</p></div>';
     html += box + '<h2>Card</h2><div class="tablewrap"><table><thead><tr><th>Hole</th><th>Par</th><th>' + (kind === 'alt' ? 'Us' : esc(me().name)) + '</th><th>' + (kind === 'alt' ? 'Them' : esc(player(them[0]).name)) + '</th><th>Hole</th></tr></thead><tbody>' +
       r.holes.map(function (x) {
-        var cellv = function (s) { return s.state === 'disputed' ? '<span class="flag">check</span>' : s.value === null ? '–' : s.value; };
+        var cellv = function (s) { return s.state === 'disputed' ? '<span class="flag">check</span>' : s.value === null ? '–' : mark(s.value, parOf(x.hole)); };
         var res = x.winner === null ? '' : x.winner === 'halved' ? 'Halved' : x.winner === mySide ? 'Won' : 'Lost';
         return '<tr><td>' + x.hole + '</td><td class="muted">' + parOf(x.hole) + '</td><td>' + cellv(x[mySide]) + '</td><td>' + cellv(x[oppSide]) + '</td><td>' + res + '</td></tr>';
-      }).join('') + '</tbody></table></div>';
+      }).join('') + '</tbody></table></div>' + legend;
     return html + pendingNote();
   }
   function pendingNote() {
@@ -616,6 +637,8 @@
       var k = ui.seg + ui.hole[ui.seg];
       ui.draft[k] = Math.max(1, Math.min(15, (ui.draft[k] || parOf(ui.hole[ui.seg])) + Number(d.step)));
       var out = app.querySelector('.stepper output'); if (out) out.textContent = ui.draft[k];
+      var sn = document.getElementById('sname'), hp = parOf(ui.hole[ui.seg]);
+      if (sn) { sn.textContent = nameOf(ui.draft[k], hp); sn.className = 'sname ' + S.scoreName(ui.draft[k], hp).key; }
       return;
     }
     if (d.save || d.clear || d.set) {
@@ -629,7 +652,7 @@
         var holes = kind === 'scramble' ? ev().scramble.holes : kind === 'alt' ? ev().alternate.holes : ev().singles.holes;
         var i = holes.indexOf(hole);
         if (i < holes.length - 1) ui.hole[kind] = holes[i + 1];
-        toast('Hole ' + hole + ' saved' + (online && live ? '' : ' on this phone. It will send when you have signal'));
+        toast('Hole ' + hole + ' saved: ' + nameOf(val, parOf(hole)).toLowerCase() + (online && live ? '' : '. Saved on this phone; it will send when you have signal'));
       }
       render();
       return;

@@ -5,8 +5,12 @@ A small web app for a one-day, four-team golf event on Thursday 24 December. The
 ## How players use it
 
 1. **Log in.** Open the app, tap your name from the full list of 16, and type your 4-digit PIN. Teams aren't shown on this screen.
-2. **Before 23 December.** You see the Christmas Eve home page with a countdown to Wednesday 23 December and **your own team colour only**. The ⓘ button next to the colour tells you to buy a shirt in that colour.
-3. **From 23 December.** The full app opens: your teammates, the leaderboard, the matches and your scorecard.
+2. **Before 23 December.** You see the Christmas Eve home page with a countdown to Wednesday 23 December, **your own tee time** and **your own team colour only**. The ⓘ button next to the colour tells you to buy a shirt in that colour.
+3. **From 23 December.** The full app opens: your teammates, all four tee times, a countdown to your tee-off, the leaderboard, the matches and your scorecard.
+
+**Tee times on 24 December:** Blue 8:24am, Red 8:32am, White 8:40am, Black 8:48am. Change them with `tee` on each team in `event.js`.
+
+**Scorecard marks:** every score is named against par (eagle, birdie, par, bogey, double bogey) and marked the scorecard way: circles under par, squares over par.
 
 **Joe W is the organiser.** He sees the full app at any time and gets the organiser tools. To add another organiser, put their id in `organisers` in `event.js`.
 

@@ -246,3 +246,33 @@ body.xmas .keypad button { background: var(--night-2); border-color: #24476a; co
 .guide th { color: var(--frost); }
 .guide tr.split td { border-top: 2px solid var(--gold); }
 .course > a.small { display: inline-block; margin-top: 12px; }
+
+/* scorecard marks: circles under par, squares over */
+.sc { display: inline-grid; place-items: center; min-width: 30px; height: 30px; padding: 0 4px; box-sizing: border-box; line-height: 1; font-variant-numeric: tabular-nums; }
+.sc-birdie, .sc-eagle, .sc-ace { border: 2px solid #b3261e; border-radius: 50%; color: #b3261e; }
+.sc-eagle, .sc-ace { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px #b3261e; }
+.sc-ace { background: #b3261e; color: #fff; }
+.sc-bogey, .sc-double { border: 2px solid #33557e; border-radius: 3px; color: #1e3a5f; }
+.sc-double { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px #33557e; }
+.holes button.done { --card: var(--green-soft); }
+.holes button b .sc { min-width: 28px; height: 28px; font-size: 18px; }
+td .sc { min-width: 28px; height: 28px; }
+.sname { text-align: center; font: 800 22px var(--num); letter-spacing: .02em; margin: -6px 0 12px; color: var(--muted); }
+.sname.birdie, .sname.eagle, .sname.ace { color: #b3261e; }
+.sname.bogey, .sname.double { color: #33557e; }
+.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 10px; }
+.legend .sc { min-width: 24px; height: 24px; font-size: 13px; margin-left: 6px; }
+/* tee times */
+.tee .teetime { display: block; font-size: 56px; line-height: 1; margin: 4px 0 2px; color: var(--gold); }
+.tee #teeoff { margin-top: 12px; }
+.tees { list-style: none; margin: 0; padding: 0; }
+.tees li { display: flex; align-items: center; gap: 4px; padding: 9px 0; border-bottom: 1px solid #24476a; font-size: 18px; font-weight: 600; }
+.tees li:last-child { border-bottom: 0; }
+.tees li b { margin-left: auto; font-size: 22px; }
+.tees li.mine b { color: var(--gold); }
+body.xmas .dot { border-color: var(--snow); }
+/* keep the 6-hole scramble table on one screen */
+td:first-child { white-space: nowrap; }
+.tablewrap th, .tablewrap td { padding-left: 3px; padding-right: 3px; }
+.tablewrap td:first-child, .tablewrap th:first-child { padding-left: 10px; }
+.tablewrap td .sc { min-width: 26px; height: 26px; font-size: 15px; padding: 0 3px; }

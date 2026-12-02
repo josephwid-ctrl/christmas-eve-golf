@@ -155,3 +155,24 @@ test('course data: 18 holes, par 72, each stroke index used once', () => {
   assert.strictEqual(new Set(h.map(x => x.si)).size, 18);
   h.forEach(x => assert.ok(x.yds[ev.course.tee] > 0));
 });
+
+test('score names against par', () => {
+  const n = (s, p) => S.scoreName(s, p).name;
+  assert.strictEqual(n(3, 4), 'Birdie');
+  assert.strictEqual(n(4, 4), 'Par');
+  assert.strictEqual(n(5, 4), 'Bogey');
+  assert.strictEqual(n(6, 4), 'Double bogey');
+  assert.strictEqual(n(7, 4), 'Triple bogey');
+  assert.strictEqual(n(9, 4), '+5');
+  assert.strictEqual(n(3, 5), 'Eagle');
+  assert.strictEqual(n(2, 5), 'Albatross');
+  assert.strictEqual(n(1, 3), 'Hole in one');
+  assert.strictEqual(S.scoreName(null, 4), null);
+});
+
+test('every team has a tee time, eight minutes apart from 8:24', () => {
+  const tees = ev.teams.map(t => t.tee).sort();
+  assert.deepStrictEqual(tees, ['08:24', '08:32', '08:40', '08:48']);
+  assert.strictEqual(ev.teams.find(t => t.id === 'blue').tee, '08:24');
+  assert.strictEqual(ev.teams.find(t => t.id === 'black').tee, '08:48');
+});

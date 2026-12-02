@@ -73,13 +73,13 @@ function meFor(w) {
   if (!w || w.kind !== 'player') return null;
   const p = w.player, t = teamById(p.team);
   return { id: p.id, name: p.name, captain: !!captainOf(p.id), organiser: w.organiser,
-    team: { id: t.id, name: t.name, colour: t.colour, ink: t.ink } };
+    team: { id: t.id, name: t.name, colour: t.colour, ink: t.ink, tee: t.tee } };
 }
 // Before the app opens a player sees only their own name and colour.
 function stateFor(w) {
   const open = isOpen();
   const base = { phase: open ? 'open' : 'countdown', name: ev.name, opensAt: ev.opensAt, eventDate: ev.eventDate,
-    teeTime: ev.teeTime, serverTime: Date.now(), me: meFor(w), forceOpen: db.forceOpen, course: ev.course };
+    serverTime: Date.now(), me: meFor(w), forceOpen: db.forceOpen, course: ev.course };
   if (!(open || w.organiser)) return Object.assign(base, { access: 'countdown' });
   const pub = Object.assign({}, ev); delete pub.organisers;
   return Object.assign(base, { access: 'full', event: pub, scores: db.scores, bonus: db.bonus, locked: db.locked, version: db.version });

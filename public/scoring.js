@@ -172,8 +172,23 @@
     return n.toFixed(2).replace(/0$/, '');
   }
 
+  // What a score is called against par, and the scorecard mark that goes with it.
+  function scoreName(strokes, par) {
+    if (typeof strokes !== 'number' || typeof par !== 'number') return null;
+    var d = strokes - par;
+    if (strokes === 1) return { name: 'Hole in one', key: 'ace', diff: d };
+    if (d <= -3) return { name: 'Albatross', key: 'eagle', diff: d };
+    if (d === -2) return { name: 'Eagle', key: 'eagle', diff: d };
+    if (d === -1) return { name: 'Birdie', key: 'birdie', diff: d };
+    if (d === 0) return { name: 'Par', key: 'par', diff: d };
+    if (d === 1) return { name: 'Bogey', key: 'bogey', diff: d };
+    if (d === 2) return { name: 'Double bogey', key: 'double', diff: d };
+    if (d === 3) return { name: 'Triple bogey', key: 'double', diff: d };
+    return { name: '+' + d, key: 'double', diff: d };
+  }
+
   return {
-    placePoints: placePoints, scramble: scramble, sideScore: sideScore,
+    scoreName: scoreName, placePoints: placePoints, scramble: scramble, sideScore: sideScore,
     match: match, allMatches: allMatches, standings: standings, fmt: fmt, teamOf: teamOf
   };
 });
