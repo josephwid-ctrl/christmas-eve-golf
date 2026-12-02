@@ -13,6 +13,13 @@
     // Each team's tee time is set on its team below (24-hour clock, UK time).
     // Organisers: see everything at any time and get the organiser tools.
     organisers: ['joe'],
+    // Can set the longest-drive tee position on the day (organisers can too).
+    teeSetters: ['pat'],
+    // Longest drive is measured by GPS from the tee; nearest the pin is a measured distance.
+    contests: [
+      { id: 'ld', type: 'drive', name: 'Longest drive', hole: 6, points: 1 },
+      { id: 'ctp', type: 'pin', name: 'Nearest the pin', hole: 16, points: 1 }
+    ],
     // Course details: shown to everyone who logs in, countdown included.
     // Hole data from published scorecards; check it against the club's card.
     course: {

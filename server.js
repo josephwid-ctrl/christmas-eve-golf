@@ -18,6 +18,7 @@ const STARTED = Date.now();
 
 /* ---------- saved data ---------- */
 function freshScores() { return { scramble: {}, alt: {}, single: {} }; }
+function freshContests() { return { ld: { tee: null, entries: {}, closed: false }, ctp: { entries: {}, closed: false } }; }
 function newPin(used) {
   let pin;
   do { pin = String(crypto.randomInt(0, 10000)).padStart(4, '0'); } while (used.has(pin));
@@ -44,6 +45,7 @@ function load() {
   db.forceOpen = !!db.forceOpen;
   db.log = db.log || [];
   db.bonus = db.bonus || [];
+  db.contests = db.contests || freshContests();
   db.auth = db.auth || {};
   db.auth.players = db.auth.players || {};
   const used = new Set(Object.values(db.auth.players).map(p => p.pin));
@@ -78,6 +80,7 @@ const playerById = id => ev.players.find(p => p.id === id);
 const teamById = id => ev.teams.find(t => t.id === id);
 const captainOf = pid => ev.teams.find(t => t.captain === pid);
 const isOrganiser = pid => (ev.organisers || []).includes(pid);
+const canSetTee = pid => isOrganiser(pid) || (ev.teeSetters || []).includes(pid);
 const isOpen = () => db.forceOpen || Date.now() >= Date.parse(ev.opensAt);
 
 /* ---------- who is asking ---------- */
@@ -93,7 +96,7 @@ function who(req, url) {
 function meFor(w) {
   if (!w || w.kind !== 'player') return null;
   const p = w.player, t = teamById(p.team);
-  return { id: p.id, name: p.name, captain: !!captainOf(p.id), organiser: w.organiser,
+  return { id: p.id, name: p.name, captain: !!captainOf(p.id), organiser: w.organiser, teeSetter: canSetTee(p.id),
     team: { id: t.id, name: t.name, colour: t.colour, ink: t.ink, tee: t.tee } };
 }
 // Before the app opens a player sees only their own name and colour.
@@ -103,7 +106,7 @@ function stateFor(w) {
     serverTime: Date.now(), me: meFor(w), forceOpen: db.forceOpen, course: ev.course };
   if (!(open || w.organiser)) return Object.assign(base, { access: 'countdown' });
   const pub = Object.assign({}, ev); delete pub.organisers;
-  return Object.assign(base, { access: 'full', event: pub, scores: db.scores, bonus: db.bonus, locked: db.locked, version: db.version });
+  return Object.assign(base, { access: 'full', event: pub, scores: db.scores, bonus: db.bonus, contests: db.contests, locked: db.locked, version: db.version });
 }
 
 /* ---------- live updates ---------- */
@@ -194,13 +197,15 @@ function serveStatic(req, res, urlPath) {
   });
 }
 function csv() {
-  const st = S.standings(ev, db.scores, db.bonus);
+  const st = S.standings(ev, db.scores, db.bonus, db.contests);
   const lines = [['Team', 'Points won', 'Scramble', 'Alternate shot', 'Singles', 'Bonus', 'Scramble total']];
   st.rows.forEach(r => lines.push([r.name, r.wonTotal, r.won.scramble, r.won.alt, r.won.single, r.won.bonus, r.scramble.total]));
   lines.push([]);
   lines.push(['Match', 'Side A', 'Side B', 'Result']);
   const nm = ids => ids.map(id => playerById(id).name).join(' and ');
   st.matches.forEach(m => lines.push([m.id, nm(m.a), nm(m.b), m.text]));
+  st.contests.forEach(c => { lines.push([]); lines.push([c.name + ' (hole ' + c.hole + ')' + (c.closed ? '' : ' - not confirmed'), 'Team', c.type === 'drive' ? 'Yards' : 'Feet']);
+    c.rows.forEach(r => lines.push([playerById(r.player).name, teamById(r.team).name, r.value])); });
   if (db.bonus.length) { lines.push([]); lines.push(['Bonus', 'Team', 'Points']); db.bonus.forEach(b => lines.push([b.label, teamById(b.team).name, b.points])); }
   return lines.map(l => l.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\n');
 }
@@ -266,6 +271,67 @@ const server = http.createServer(async (req, res) => {
       });
       if (any) changed();
       return send(res, 200, { results, state: stateFor(w) });
+    }
+
+    if (p === '/api/contest' && req.method === 'POST') {
+      if (!w) return send(res, 401, { error: 'Log in to continue.' });
+      const b = await readBody(req);
+      const c = (ev.contests || []).find(x => x.id === b.contest);
+      if (!c) return send(res, 400, { error: 'Unknown contest.' });
+      const st = db.contests[c.id] = db.contests[c.id] || { entries: {}, closed: false };
+      st.entries = st.entries || {};
+      const pid = w.kind === 'player' ? w.player.id : null;
+      const who = pid ? playerById(pid).name : 'Organiser';
+      const pt = x => x && Number.isFinite(x.lat) && Number.isFinite(x.lng) && Math.abs(x.lat) <= 90 && Math.abs(x.lng) <= 180 && Number.isFinite(x.acc) && x.acc >= 0 && x.acc <= 50
+        ? { lat: x.lat, lng: x.lng, acc: Math.round(x.acc * 10) / 10 } : null;
+      const done = (msg) => { db.log.push({ at: Date.now(), by: who, what: c.name + ': ' + msg }); changed(); return send(res, 200, { ok: true, state: stateFor(w) }); };
+      const playerAction = ['ball', 'teemark', 'pin', 'remove'].includes(b.action) && !(b.player && w.organiser);
+      if (playerAction) {
+        if (!pid) return send(res, 401, { error: 'Log in as a player to enter.' });
+        if (!isOpen() && !w.organiser) return send(res, 400, { error: 'This opens on 23 December.' });
+        if (db.locked) return send(res, 400, { error: 'Scores are locked by the organiser.' });
+        if (st.closed) return send(res, 400, { error: c.name + ' has been confirmed, so entries are closed.' });
+      }
+      if (b.action === 'teemark' && c.type === 'drive') {
+        const tee = pt(b.tee); if (!tee) return send(res, 400, { error: 'GPS position wasn’t accurate enough. Try again in the open.' });
+        st.entries[pid] = Object.assign({}, st.entries[pid], { tee, at: Date.now() });
+        return done('tee marked by ' + who);
+      }
+      if (b.action === 'ball' && c.type === 'drive') {
+        const ball = pt(b.ball); if (!ball) return send(res, 400, { error: 'GPS position wasn’t accurate enough. Try again in the open.' });
+        const mine = st.entries[pid] || {};
+        const tee = st.tee || mine.tee;
+        if (!tee) return send(res, 400, { error: 'The tee position isn’t set yet. Tap “I’m on the tee” before you drive, or ask ' + (ev.teeSetters || []).map(x => playerById(x).name).join(' or ') + ' to set it.' });
+        const yds = S.yardsBetween(tee, ball);
+        if (yds < 20 || yds > 450) return send(res, 400, { error: 'That’s ' + Math.round(yds) + ' yards from the tee. Check you’re standing at your ball on hole ' + c.hole + '.' });
+        st.entries[pid] = Object.assign({}, mine, { ball, at: Date.now() });
+        return done(who + ' ' + Math.round(yds) + ' yds');
+      }
+      if (b.action === 'pin' && c.type === 'pin') {
+        const feet = Number(b.feet);
+        if (!Number.isFinite(feet) || feet <= 0 || feet > 150) return send(res, 400, { error: 'Enter the distance in feet, up to 150.' });
+        st.entries[pid] = { feet: Math.round(feet * 12) / 12, at: Date.now() };
+        return done(who + ' ' + Math.floor(feet) + ' ft ' + Math.round((feet % 1) * 12) + ' in');
+      }
+      if (b.action === 'remove') {
+        const target = b.player && w.organiser ? b.player : pid;
+        if (!target || !st.entries[target]) return send(res, 404, { error: 'Nothing to remove.' });
+        delete st.entries[target];
+        return done('removed ' + playerById(target).name + '’s entry');
+      }
+      if (b.action === 'set-tee' || b.action === 'clear-tee') {
+        if (!(w.organiser || (pid && canSetTee(pid)))) return send(res, 401, { error: 'Only ' + ['Joe W'].concat((ev.teeSetters || []).map(x => playerById(x).name)).join(' or ') + ' can set the tee.' });
+        if (b.action === 'clear-tee') { st.tee = null; return done('tee position cleared'); }
+        const tee = pt(b.tee); if (!tee) return send(res, 400, { error: 'GPS position wasn’t accurate enough. Try again in the open.' });
+        st.tee = Object.assign(tee, { by: who, at: Date.now() });
+        return done('tee set by ' + who + ' (±' + Math.round(tee.acc) + ' m)');
+      }
+      if (b.action === 'close' || b.action === 'open') {
+        if (!w.organiser) return send(res, 401, { error: 'Only the organiser can confirm the winner.' });
+        st.closed = b.action === 'close';
+        return done(st.closed ? 'winner confirmed' : 'reopened');
+      }
+      return send(res, 400, { error: 'Unknown action.' });
     }
 
     if (p.startsWith('/api/admin/')) {
@@ -335,7 +401,8 @@ const server = http.createServer(async (req, res) => {
         fs.writeFileSync(path.join(DATA_DIR, 'backup-' + Date.now() + '.json'), JSON.stringify(db));
         db.scores = freshScores();
         db.bonus = [];
-        db.log.push({ at: Date.now(), by, what: 'Cleared all scores and bonus points (backup saved)' });
+        db.contests = freshContests();
+        db.log.push({ at: Date.now(), by, what: 'Cleared all scores, bonus points and contests (backup saved)' });
         changed();
         return send(res, 200, { ok: true });
       }

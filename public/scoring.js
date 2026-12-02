@@ -80,27 +80,33 @@
     return { value: null, state: 'disputed', entries: entries };
   }
 
+  // Match play, counted strictly in hole order: a hole only counts once every hole
+  // before it is settled, and holes played after the match is won don't count.
   function match(ev, kind, m, scores) {
     var cfg = kind === 'alt' ? ev.alternate : ev.singles;
     var teamA = teamById(ev, teamOf(ev, m.a[0]));
     var teamB = teamById(ev, teamOf(ev, m.b[0]));
-    var lead = 0, decided = 0, disputed = 0;
+    var lead = 0, decided = 0, disputed = 0, finished = false, stopped = false;
     var holes = cfg.holes.map(function (h) {
       var a = sideScore(kind, m.a, h, scores);
       var b = sideScore(kind, m.b, h, scores);
       if (a.state === 'disputed' || b.state === 'disputed') disputed++;
       var winner = null;
-      if (a.value !== null && b.value !== null) {
-        winner = a.value < b.value ? 'a' : b.value < a.value ? 'b' : 'halved';
+      if (a.value !== null && b.value !== null) winner = a.value < b.value ? 'a' : b.value < a.value ? 'b' : 'halved';
+      var counted = false, dead = false;
+      if (finished) dead = true;
+      else if (!stopped && winner) {
+        counted = true; decided++;
         if (winner === 'a') lead++; else if (winner === 'b') lead--;
-        decided++;
-      }
-      return { hole: h, a: a, b: b, winner: winner };
+        var left = cfg.holes.length - decided;
+        if (Math.abs(lead) > left || left === 0) finished = true;
+      } else stopped = true;
+      return { hole: h, a: a, b: b, winner: winner, counted: counted, dead: dead };
     });
     var remaining = cfg.holes.length - decided;
     var up = Math.abs(lead);
-    var finished = decided > 0 && (up > remaining || remaining === 0);
     var leader = lead > 0 ? teamA : lead < 0 ? teamB : null;
+    var waiting = holes.find(function (x) { return !x.counted && !x.dead; });
     var text;
     if (decided === 0) text = 'Not started';
     else if (finished) {
@@ -115,8 +121,42 @@
       id: m.id, kind: kind, a: m.a, b: m.b, teamA: teamA.id, teamB: teamB.id,
       holes: holes, lead: lead, decided: decided, remaining: remaining, disputed: disputed,
       started: decided > 0, finished: finished, leader: leader ? leader.id : null, text: text,
+      // a later hole is in but an earlier one isn't settled yet
+      held: !finished && waiting && holes.some(function (x) { return x.hole > waiting.hole && x.winner; }) ? waiting.hole : null,
       points: finished ? asItStands : null, asItStands: asItStands
     };
+  }
+
+  // Longest drive and nearest the pin.
+  // contests = { ld: { tee: {lat,lng,acc}|null, entries: { pid: { ball, tee, at } }, closed }, ctp: { entries: { pid: { feet } }, closed } }
+  function yardsBetween(p, q) {
+    var R = 6371008.8, rad = Math.PI / 180;
+    var dLat = (q.lat - p.lat) * rad, dLng = (q.lng - p.lng) * rad;
+    var x = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(p.lat * rad) * Math.cos(q.lat * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(x))) * 1.0936133;
+  }
+  function contestResults(ev, contests) {
+    contests = contests || {};
+    return (ev.contests || []).map(function (c) {
+      var st = contests[c.id] || {};
+      var rows = Object.keys(st.entries || {}).map(function (pid) {
+        var e = st.entries[pid];
+        var value = null, acc = null, teeFrom = null;
+        if (c.type === 'drive') {
+          var tee = st.tee || e.tee;
+          teeFrom = st.tee ? 'set' : e.tee ? 'own' : null;
+          if (tee && e.ball) { value = Math.round(yardsBetween(tee, e.ball)); acc = Math.round(((e.ball.acc || 0) + (tee.acc || 0)) * 1.0936133); }
+        } else if (typeof e.feet === 'number') value = e.feet;
+        return { player: pid, team: teamOf(ev, pid), value: value, acc: acc, teeFrom: teeFrom };
+      }).filter(function (r) { return r.value !== null && r.team; });
+      rows.sort(function (x, y) { return c.type === 'drive' ? y.value - x.value : x.value - y.value; });
+      var best = rows.length ? rows[0].value : null;
+      var leaders = rows.filter(function (r) { return r.value === best; });
+      var share = {};
+      leaders.forEach(function (r) { share[r.team] = (share[r.team] || 0) + c.points / leaders.length; });
+      return { id: c.id, name: c.name, type: c.type, hole: c.hole, points: c.points, rows: rows, leaders: leaders,
+        teamPoints: share, closed: !!st.closed, teeSet: !!st.tee };
+    });
   }
 
   function allMatches(ev, scores) {
@@ -126,16 +166,20 @@
 
   // Leaderboard. "won" counts only finished parts; "asItStands" projects
   // every match and the scramble as they are right now.
-  // bonus = [{ id, label, team, points }] added by the organiser (longest drive etc.)
-  function standings(ev, scores, bonus) {
+  // bonus = [{ id, label, team, points }] added by the organiser.
+  // contests = longest drive / nearest the pin entries: the leader's team gets the
+  // points "as it stands", and they count as won once the organiser confirms the winner.
+  function standings(ev, scores, bonus, contests) {
     bonus = bonus || [];
+    var cr = contestResults(ev, contests);
     var sc = scramble(ev, scores);
     var matches = allMatches(ev, scores);
     var rows = ev.teams.map(function (t) {
       var s = sc.teams.find(function (x) { return x.id === t.id; });
       var b = bonus.filter(function (x) { return x.team === t.id; }).reduce(function (a, x) { return a + x.points; }, 0);
-      var won = { scramble: sc.final ? s.points : 0, alt: 0, single: 0, bonus: b };
-      var live = { scramble: s.points, alt: 0, single: 0, bonus: b };
+      var won = { scramble: sc.final ? s.points : 0, alt: 0, single: 0, bonus: b, contest: 0 };
+      var live = { scramble: s.points, alt: 0, single: 0, bonus: b, contest: 0 };
+      cr.forEach(function (c) { var tp = c.teamPoints[t.id] || 0; live.contest += tp; if (c.closed) won.contest += tp; });
       var counts = { won: 0, halved: 0, lost: 0 };
       matches.forEach(function (m) {
         var side = m.teamA === t.id ? 'a' : m.teamB === t.id ? 'b' : null;
@@ -148,8 +192,8 @@
       });
       return {
         id: t.id, name: t.name, colour: t.colour, ink: t.ink,
-        won: won, wonTotal: won.scramble + won.alt + won.single + won.bonus,
-        live: live, liveTotal: live.scramble + live.alt + live.single + live.bonus,
+        won: won, wonTotal: won.scramble + won.alt + won.single + won.bonus + won.contest,
+        live: live, liveTotal: live.scramble + live.alt + live.single + live.bonus + live.contest,
         scramble: s, matchRecord: counts
       };
     });
@@ -162,7 +206,9 @@
     var totalPoints = ev.scramble.points.reduce(function (a, b) { return a + b; }, 0) +
       ev.alternate.matches.length * ev.alternate.points + ev.singles.matches.length * ev.singles.points;
     var bonusPoints = bonus.reduce(function (a, x) { return a + x.points; }, 0);
-    return { rows: rows, scramble: sc, matches: matches, totalPoints: totalPoints + bonusPoints, bonusPoints: bonusPoints, bonus: bonus };
+    var contestPoints = (ev.contests || []).reduce(function (a, c) { return a + c.points; }, 0);
+    return { rows: rows, scramble: sc, matches: matches, totalPoints: totalPoints + bonusPoints + contestPoints,
+      bonusPoints: bonusPoints, contestPoints: contestPoints, bonus: bonus, contests: cr };
   }
 
   function fmt(n) {
@@ -189,6 +235,7 @@
 
   return {
     scoreName: scoreName, placePoints: placePoints, scramble: scramble, sideScore: sideScore,
-    match: match, allMatches: allMatches, standings: standings, fmt: fmt, teamOf: teamOf
+    match: match, allMatches: allMatches, standings: standings, fmt: fmt, teamOf: teamOf,
+    contestResults: contestResults, yardsBetween: yardsBetween
   };
 });

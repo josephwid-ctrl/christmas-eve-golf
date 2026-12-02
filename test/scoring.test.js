@@ -111,7 +111,7 @@ test('standings: full day adds up to 18 points', () => {
   const st = S.standings(ev, sc);
   const total = st.rows.reduce((a, r) => a + r.wonTotal, 0);
   assert.strictEqual(total, 18);
-  assert.strictEqual(st.totalPoints, 18);
+  assert.strictEqual(st.totalPoints, 20); // 18 plus longest drive and nearest the pin
   const red = st.rows.find(r => r.id === 'red');
   // red: scramble 3, alt (side b in A1, A2) 0, singles all halved: 4 x 0.5
   assert.strictEqual(red.wonTotal, 3 + 0 + 2);
@@ -137,7 +137,7 @@ test('bonus points add to points won and the total on offer', () => {
   assert.strictEqual(black.won.bonus, 1.5);
   assert.strictEqual(black.wonTotal, 1.5);
   assert.strictEqual(st.rows[0].id, 'black');
-  assert.strictEqual(st.totalPoints, 19.5);
+  assert.strictEqual(st.totalPoints, 21.5);
 });
 
 test('teams level on points and as it stands share the place', () => {
@@ -175,4 +175,51 @@ test('every team has a tee time, eight minutes apart from 8:24', () => {
   assert.deepStrictEqual(tees, ['08:24', '08:32', '08:40', '08:48']);
   assert.strictEqual(ev.teams.find(t => t.id === 'blue').tee, '08:24');
   assert.strictEqual(ev.teams.find(t => t.id === 'black').tee, '08:48');
+});
+
+test('match counts holes in order: a missing hole holds the status', () => {
+  const sc = empty();
+  [13, 15].forEach(h => { put(sc.single, 'td', h, 3); put(sc.single, 'pat', h, 4); });
+  put(sc.single, 'td', 14, 4);                      // Pat hasn't entered 14 yet
+  const m = S.match(ev, 'single', ev.singles.matches[0], sc);
+  assert.strictEqual(m.text, 'Red 1 up through 1');
+  assert.strictEqual(m.held, 14);
+  put(sc.single, 'pat', 14, 4);
+  assert.strictEqual(S.match(ev, 'single', ev.singles.matches[0], sc).text, 'Red 2 up through 3');
+});
+
+test('holes played after a match is won do not change the result', () => {
+  const sc = empty();
+  [13, 14, 15, 16].forEach(h => { put(sc.single, 'td', h, 3); put(sc.single, 'pat', h, 4); });
+  [17, 18].forEach(h => { put(sc.single, 'td', h, 6); put(sc.single, 'pat', h, 3); });
+  const m = S.match(ev, 'single', ev.singles.matches[0], sc);
+  assert.strictEqual(m.text, 'Red won 4&2');
+  assert.deepStrictEqual(m.points, { a: 1, b: 0 });
+  assert.deepStrictEqual(m.holes.filter(h => h.dead).map(h => h.hole), [17, 18]);
+});
+
+test('longest drive: GPS yards from the set tee, else from the player\'s own tee mark', () => {
+  const tee = { lat: 51.0800, lng: -0.3450, acc: 4 };
+  const north = (yds) => ({ lat: tee.lat + yds / 1.0936133 / 111195, lng: tee.lng, acc: 5 });
+  const c = { ld: { tee, entries: { luke: { ball: north(265) }, max: { ball: north(281) }, joe: { ball: north(240) } }, closed: false } };
+  let r = S.contestResults(ev, c).find(x => x.id === 'ld');
+  assert.deepStrictEqual(r.rows.map(x => [x.player, x.value]), [['max', 281], ['luke', 265], ['joe', 240]]);
+  assert.deepStrictEqual(r.teamPoints, { white: 1 });
+  let st = S.standings(ev, empty(), [], c);
+  assert.strictEqual(st.rows.find(x => x.id === 'white').live.contest, 1);
+  assert.strictEqual(st.rows.find(x => x.id === 'white').won.contest, 0);   // not confirmed yet
+  c.ld.closed = true;
+  st = S.standings(ev, empty(), [], c);
+  assert.strictEqual(st.rows.find(x => x.id === 'white').won.contest, 1);
+  // no tee set: uses the player's own tee mark
+  const own = { ld: { tee: null, entries: { dan: { tee, ball: north(250) }, tim: { ball: north(300) } } } };
+  r = S.contestResults(ev, own).find(x => x.id === 'ld');
+  assert.deepStrictEqual(r.rows.map(x => [x.player, x.value]), [['dan', 250]]);
+});
+
+test('nearest the pin: shortest distance wins, ties share the point', () => {
+  const c = { ctp: { entries: { pat: { feet: 6.5 }, enda: { feet: 6.5 }, tim: { feet: 12 } } } };
+  const r = S.contestResults(ev, c).find(x => x.id === 'ctp');
+  assert.strictEqual(r.rows[0].value, 6.5);
+  assert.deepStrictEqual(r.teamPoints, { blue: 0.5, red: 0.5 });
 });

@@ -12,6 +12,7 @@
   var state = LS.get('state', null);          // last state from the server
   var roster = LS.get('roster', null);        // names for the login list
   var queue = LS.get('queue', []);            // scores saved on this phone, not yet synced
+  var cqueue = LS.get('cqueue', []);          // contest entries saved on this phone, not yet sent
   var clockOffset = 0;                        // server time minus phone time
   var online = navigator.onLine;
   var live = false;
@@ -30,6 +31,19 @@
   function dot(teamId) { var t = team(teamId); return '<span class="dot" style="background:' + t.colour + '" aria-hidden="true"></span>'; }
   function fmt(n) { return S.fmt(n); }
   function bonus() { return (state && state.bonus) || []; }
+  // contest entries with this phone's unsent ones laid on top
+  function contestsState() {
+    var c = JSON.parse(JSON.stringify((state && state.contests) || {}));
+    cqueue.forEach(function (q) {
+      if (!me()) return;
+      var st = c[q.contest] = c[q.contest] || { entries: {} }; st.entries = st.entries || {};
+      var mine = st.entries[me().id] || {};
+      if (q.action === 'ball') st.entries[me().id] = Object.assign({}, mine, { ball: q.ball });
+      if (q.action === 'teemark') st.entries[me().id] = Object.assign({}, mine, { tee: q.tee });
+      if (q.action === 'pin') st.entries[me().id] = { feet: q.feet };
+    });
+    return c;
+  }
   function now() { return Date.now() + clockOffset; }
   function course() { return state && state.course; }
   function holeInfo(n) { var c = course(); return c ? c.holes.find(function (h) { return h.n === n; }) : null; }
@@ -108,7 +122,7 @@
   function setSync() {
     var el = document.getElementById('sync');
     if (!auth) { el.textContent = ''; el.className = 'sync hidden'; return; }
-    var n = queue.length;
+    var n = queue.length + cqueue.length;
     if (!online || !live) { el.className = 'sync off'; el.textContent = n ? 'Offline · ' + n + ' saved on phone' : 'Offline'; }
     else if (n) { el.className = 'sync wait'; el.textContent = 'Syncing ' + n + '…'; }
     else { el.className = 'sync'; el.textContent = 'Live'; }
@@ -118,7 +132,19 @@
     t.textContent = msg; t.hidden = false;
     clearTimeout(toast.t); toast.t = setTimeout(function () { t.hidden = true; }, 3500);
   }
+  function flushContests() {
+    if (!cqueue.length || !auth || !auth.token || flushContests.busy) return;
+    flushContests.busy = true;
+    var q = cqueue[0];
+    api('/api/contest', { method: 'POST', body: q }).then(function (res) {
+      cqueue.shift(); LS.set('cqueue', cqueue); flushContests.busy = false; setState(res.state); flushContests();
+    }).catch(function (err) {
+      flushContests.busy = false;
+      if (err.status) { cqueue.shift(); LS.set('cqueue', cqueue); toast('Not saved: ' + err.message); render(); flushContests(); }
+    });
+  }
   function flush() {
+    flushContests();
     if (syncing || !queue.length || !auth || !auth.token) { setSync(); return; }
     syncing = true; setSync();
     api('/api/scores', { method: 'POST', body: { entries: queue.slice(0, 100) } }).then(function (res) {
@@ -173,6 +199,88 @@
     ui = { seg: null, hole: {}, draft: {}, loginPlayer: null, pin: '', loginErr: '', info: false };
     location.hash = '#/login';
     render();
+  }
+
+  /* ---------- GPS: a few readings, averaged ---------- */
+  var gps = { busy: false, msg: '' };
+  function getFix(done) {
+    if (!navigator.geolocation) { done(null, 'This phone can’t share its location.'); return; }
+    var reads = [], start = Date.now(), finished = false;
+    gps.busy = true; gps.msg = 'Finding your position…'; render();
+    function finish() {
+      if (finished) return; finished = true;
+      navigator.geolocation.clearWatch(id); clearTimeout(timer);
+      gps.busy = false;
+      if (!reads.length) { gps.msg = ''; done(null, 'Couldn’t get a GPS position. Check location is allowed for this app and try again in the open.'); return; }
+      var best = Math.min.apply(null, reads.map(function (r) { return r.acc; }));
+      if (best > 30) { gps.msg = ''; done(null, 'GPS is too weak right now (±' + Math.round(best) + ' m). Step out from under trees and try again.'); return; }
+      var use = reads.filter(function (r) { return r.acc <= Math.max(best * 2, 8); });
+      var wsum = 0, lat = 0, lng = 0;
+      use.forEach(function (r) { var w = 1 / (r.acc * r.acc); wsum += w; lat += r.lat * w; lng += r.lng * w; });
+      gps.msg = '';
+      done({ lat: lat / wsum, lng: lng / wsum, acc: Math.max(best / Math.sqrt(use.length), 2) });
+    }
+    var id = navigator.geolocation.watchPosition(function (p) {
+      reads.push({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy });
+      gps.msg = 'Finding your position… ±' + Math.round(p.coords.accuracy) + ' m (' + reads.length + ' reading' + (reads.length > 1 ? 's' : '') + ')';
+      var el = document.getElementById('gpsmsg'); if (el) el.textContent = gps.msg;
+      var good = reads.filter(function (r) { return r.acc <= 10; }).length;
+      if (good >= 5 || (Date.now() - start > 4000 && good >= 3)) finish();
+    }, function (err) {
+      if (err.code === 1) { finished = true; gps.busy = false; gps.msg = ''; navigator.geolocation.clearWatch(id); clearTimeout(timer);
+        done(null, 'Location is blocked for this app. Allow location in your phone’s settings for this site, then try again.'); }
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+    var timer = setTimeout(finish, 12000);
+  }
+  function contestPost(body, offlineOk) {
+    if (!online || !live) {
+      if (!offlineOk) { toast('No signal. Try again when you have a connection.'); render(); return; }
+      cqueue.push(body); LS.set('cqueue', cqueue); toast('Saved on this phone. It will send when you have signal.'); render(); return;
+    }
+    api('/api/contest', { method: 'POST', body: body }).then(function (res) { setState(res.state); toast('Saved'); })
+      .catch(function (err) {
+        if (!err.status) { cqueue.push(body); LS.set('cqueue', cqueue); toast('Saved on this phone. It will send when you have signal.'); render(); }
+        else { toast(err.message); render(); }
+      });
+  }
+  function feetLabel(f) { var ft = Math.floor(f), inch = Math.round((f - ft) * 12); if (inch === 12) { ft++; inch = 0; } return ft + ' ft' + (inch ? ' ' + inch + ' in' : ''); }
+  function contestTable(c, limit) {
+    if (!c.rows.length) return '<p class="muted small">No entries yet.</p>';
+    return '<div class="tablewrap"><table><tbody>' + c.rows.slice(0, limit || 99).map(function (r, i) {
+      var lead = c.leaders.indexOf(r) >= 0;
+      var val = c.type === 'drive' ? r.value + ' yds' + (r.acc ? ' <span class="muted small">±' + r.acc + '</span>' : '') : feetLabel(r.value);
+      return '<tr' + (lead ? ' class="leadrow"' : '') + '><td>' + (i + 1) + '. ' + dot(r.team) + esc(player(r.player).name) + '</td><td><b>' + val + '</b></td></tr>';
+    }).join('') + '</tbody></table></div>';
+  }
+  function contestCard(id) {
+    var cfg = (ev().contests || []).find(function (c) { return c.id === id; });
+    if (!cfg || !me()) return '';
+    var c = S.contestResults(ev(), contestsState()).find(function (x) { return x.id === id; });
+    var st = contestsState()[id] || {};
+    var mine = (st.entries || {})[me().id] || {};
+    var myRow = c.rows.find(function (r) { return r.player === me().id; });
+    var html = '<section class="contest"><h3>' + esc(cfg.name) + ' · hole ' + cfg.hole + '</h3><p class="small muted">' + fmt(cfg.points) + ' point' + (cfg.points === 1 ? '' : 's') + ' for the winner’s team.' +
+      (c.closed ? ' <b>Winner confirmed. Entries are closed.</b>' : '') + '</p>';
+    if (cfg.type === 'drive') {
+      var setter = me().teeSetter || me().organiser;
+      html += '<p class="small">' + (st.tee ? 'Tee position set by ' + esc(st.tee.by || 'the organiser') + '.' : 'Tee position not set yet.' + (setter ? '' : ' If it’s still not set when you drive, tap “I’m on the tee” first.')) + '</p>';
+      if (setter && !c.closed) html += '<button type="button" class="btn ghost" data-ct="set-tee"' + (gps.busy ? ' disabled' : '') + '>' + (st.tee ? 'Re-set the tee here' : 'Set the tee here') + '</button>';
+      if (!c.closed) {
+        if (!st.tee) html += '<button type="button" class="btn ghost" data-ct="teemark"' + (gps.busy ? ' disabled' : '') + '>' + (mine.tee ? 'Tee marked ✓ (tap to redo)' : 'I’m on the tee') + '</button>';
+        html += '<button type="button" class="btn" data-ct="ball"' + (gps.busy ? ' disabled' : '') + '>' + (myRow ? 'Re-measure my drive' : 'I’m at my ball') + '</button>' +
+          '<p class="small muted">Walk to your ball after your tee shot, stand next to it and tap. Only drives on the fairway count: check with your group.</p>';
+      }
+      html += '<p class="gpsmsg" id="gpsmsg" role="status">' + esc(gps.msg) + '</p>';
+      if (myRow) html += '<div class="note">Your drive: <b>' + myRow.value + ' yards</b> (±' + myRow.acc + ')</div>';
+    } else {
+      if (!c.closed) html += '<form id="pinform" class="pinform"><p class="small">If your tee shot finished on the green, measure to the hole and enter it.</p><div class="row2">' +
+        '<label>Feet<input name="ft" type="number" inputmode="numeric" min="0" max="150" required value="' + (mine.feet ? Math.floor(mine.feet) : '') + '"></label>' +
+        '<label>Inches<input name="in" type="number" inputmode="numeric" min="0" max="11" value="' + (mine.feet ? Math.round((mine.feet % 1) * 12) : '') + '"></label></div>' +
+        '<button class="btn" type="submit">' + (myRow ? 'Update my distance' : 'Save my distance') + '</button></form>';
+      if (myRow) html += '<div class="note">Your distance: <b>' + feetLabel(myRow.value) + '</b></div>';
+    }
+    if (myRow && !c.closed) html += '<button type="button" class="linkbtn" data-ct="remove" data-cid="' + id + '">Remove my entry</button>';
+    return html + '<h3 class="small-h">Leaders</h3>' + contestTable(c, 5) + '</section>';
   }
 
   /* ---------- login: every name, then a PIN ---------- */
@@ -266,27 +374,28 @@
         (open && teeAt(t.tee) > now() ? '<div id="teeoff">' + countdownTiles(teeAt(t.tee)) + '</div>' : '') + '</section>';
     }
 
-    var shirt = t.id === 'black' ? 'black' : t.id === 'white' ? 'white' : t.name.toLowerCase();
+    if ((open || m.organiser) && full()) {
+      html += '<h2 class="teamsh">The teams</h2><div class="teams">' + ev().teams.slice().sort(function (x, y) { return x.tee < y.tee ? -1 : 1; }).map(function (x) {
+          var members = ev().players.filter(function (p) { return p.team === x.id; });
+          return '<section class="tcard ' + x.id + (x.id === t.id ? ' mine' : '') + '" style="background:' + x.colour + ';color:' + x.ink + '">' +
+            '<div class="thead"><b>' + esc(x.name) + '</b><span class="num">Tee ' + teeLabel(x.tee) + '</span></div><ul>' + members.map(function (p) {
+              return '<li>' + esc(p.name) + (p.id === x.captain ? ' <small>captain</small>' : '') + (p.id === m.id ? ' <small>you</small>' : '') + '</li>';
+            }).join('') + '</ul></section>';
+        }).join('') + '</div>';
+    }
+
+    var hat = t.name.toLowerCase();
     html += '<section class="xcard colour"><div class="swatch ' + t.id + '" style="background:' + t.colour + '"></div>' +
       '<div class="ctext"><span class="muted small">Your team colour</span><b>' + esc(t.name) + '</b></div>' +
-      '<button type="button" class="info" data-act="info" aria-expanded="' + ui.info + '" aria-controls="shirtinfo" aria-label="What this means for you">i</button>' +
-      '<div id="shirtinfo" class="infobox"' + (ui.info ? '' : ' hidden') + '><b>Buy a ' + shirt + ' shirt</b>' +
-      'Wear a ' + shirt + ' top on Christmas Eve so everyone can tell the teams apart on the course.' +
+      '<button type="button" class="info" data-act="info" aria-expanded="' + ui.info + '" aria-controls="hatinfo" aria-label="What this means for you">i</button>' +
+      '<div id="hatinfo" class="infobox"' + (ui.info ? '' : ' hidden') + '><b>Buy a ' + hat + ' hat</b>' +
+      'Everyone should get a ' + hat + ' hat (a beanie or a cap) to wear on Christmas Eve, so the teams can be told apart on the course. ' +
+      'Try to wear ' + hat + ' wherever else you can too. It’s winter golf, so we know you’re unlikely to have a coat in your team colour.' +
       (open ? '' : ' Keep your colour to yourself: teams are revealed on 23 December.') + '</div></section>';
 
     html += courseCard();
 
     if (open || m.organiser) {
-      if (full()) {
-        var mates = ev().players.filter(function (p) { return p.team === t.id; });
-        var cap = team(t.id).captain;
-        html += '<section class="xcard"><h2>Team ' + esc(t.name) + '</h2><ul class="mates">' + mates.map(function (p) {
-          return '<li>' + esc(p.name) + (p.id === cap ? ' <span class="muted small">captain</span>' : '') + (p.id === m.id ? ' <span class="muted small">you</span>' : '') + '</li>';
-        }).join('') + '</ul></section>';
-        html += '<section class="xcard"><h2>Tee times</h2><ul class="tees">' + ev().teams.slice().sort(function (x, y) { return x.tee < y.tee ? -1 : 1; }).map(function (x) {
-          return '<li' + (x.id === t.id ? ' class="mine"' : '') + '>' + dot(x.id) + esc(x.name) + '<b class="num">' + teeLabel(x.tee) + '</b></li>';
-        }).join('') + '</ul></section>';
-      }
       html += '<a class="btn" href="#/card">Enter my scores</a><a class="btn ghost" href="#/board">Leaderboard</a>' +
         (m.organiser ? '<a class="btn ghost" href="#/admin">Organiser tools</a>' : '');
     }
@@ -307,7 +416,7 @@
 
   /* ---------- leaderboard and matches ---------- */
   function leaderboard(tv) {
-    var st = S.standings(ev(), scores(), bonus());
+    var st = S.standings(ev(), scores(), bonus(), contestsState());
     var decided = st.rows.reduce(function (a, r) { return a + r.wonTotal; }, 0);
     var rows = st.rows.map(function (r) {
       var t = team(r.id);
@@ -315,7 +424,7 @@
         '<div class="pos">' + r.rank + '</div>' +
         '<div><div class="nm">' + esc(r.name) + '</div>' +
         '<div class="det">Scramble ' + fmt(r.live.scramble) + (st.scramble.final ? '' : ' (live)') +
-        ' · Pairs ' + fmt(r.live.alt) + ' · Singles ' + fmt(r.live.single) + (st.bonus.length ? ' · Bonus ' + fmt(r.won.bonus) : '') + '</div></div>' +
+        ' · Pairs ' + fmt(r.live.alt) + ' · Singles ' + fmt(r.live.single) + (st.bonus.length ? ' · Bonus ' + fmt(r.won.bonus) : '') + (st.contests.some(function (c) { return c.rows.length; }) ? ' · Contests ' + fmt(r.live.contest) : '') + '</div></div>' +
         '<div class="pts"><b>' + fmt(r.wonTotal) + '</b><span>as it stands ' + fmt(r.liveTotal) + '</span></div></div>';
     }).join('');
     var html = '<h1>Leaderboard</h1>' +
@@ -340,24 +449,29 @@
         return '<tr><td>' + dot(b.team) + esc(b.label) + '</td><td>' + esc(team(b.team).name) + '</td><td><b>' + fmt(b.points) + '</b></td></tr>';
       }).join('') + '</tbody></table></div>';
     }
+    st.contests.forEach(function (c) {
+      html += '<h2>' + esc(c.name) + ' · hole ' + c.hole + '</h2>' + contestTable(c, 5) +
+        '<p class="small muted">' + (c.closed ? 'Winner confirmed.' : c.rows.length ? 'Leader gets ' + fmt(c.points) + ' point' + (c.points === 1 ? '' : 's') + ' once Joe confirms the winner.' : '') + '</p>';
+    });
     var inPlay = st.matches.filter(function (m) { return m.started && !m.finished; });
+    var allDone = st.matches.every(function (m) { return m.finished; });
     html += '<h2>Matches in play</h2>' + (inPlay.length ? inPlay.map(matchCard).join('') :
-      '<p class="muted">No matches in play yet. They start on hole 7.</p>');
+      '<p class="muted">' + (allDone ? 'All matches are finished. See the Matches page for every result.' : 'No matches in play right now. Pairs start on hole 7.') + '</p>');
     return html;
   }
   function matchCard(m) {
     var strip = m.holes.map(function (h) {
       var q = h.a.state === 'disputed' || h.b.state === 'disputed';
-      var bg = h.winner === 'a' ? team(m.teamA).colour : h.winner === 'b' ? team(m.teamB).colour : null;
-      var cls = q ? 'q' : h.winner === 'halved' ? 'h' : '';
-      var tip = 'Hole ' + h.hole + ': ' + (q ? 'scores don’t match' : h.winner === 'halved' ? 'halved' : h.winner ? team(h.winner === 'a' ? m.teamA : m.teamB).name + ' won' : 'not played');
-      return '<i class="' + cls + '" title="' + tip + '"' + (bg ? ' style="background:' + bg + ';border-color:#141618"' : '') + '></i>';
+      var wt = h.winner === 'a' ? m.teamA : h.winner === 'b' ? m.teamB : null;
+      var cls = (q ? 'q' : h.winner === 'halved' ? 'h' : wt ? 'w w-' + wt : '') + (h.dead ? ' dead' : '');
+      var tip = 'Hole ' + h.hole + ': ' + (q ? 'scores don’t match' : h.dead ? 'played after the match was decided' : h.winner === 'halved' ? 'halved' : wt ? team(wt).name + ' won' : 'not played');
+      return '<i class="' + cls + '" title="' + tip + '"' + (wt ? ' style="background:' + team(wt).colour + '"' : '') + '></i>';
     }).join('');
     return '<div class="match"><div class="sides"><div>' + dot(m.teamA) + names(m.a) + '</div><div class="vs">v</div><div class="b">' + names(m.b) + dot(m.teamB) + '</div></div>' +
       '<div class="st"><span>' + esc(m.text) + (m.disputed ? ' <span class="flag">check score</span>' : '') + '</span><span class="strip" aria-hidden="true">' + strip + '</span></div></div>';
   }
   function matchesView() {
-    var st = S.standings(ev(), scores(), bonus());
+    var st = S.standings(ev(), scores(), bonus(), contestsState());
     return '<h1>Matches</h1><h2>Alternate shot · holes 7–12</h2>' + st.matches.filter(function (m) { return m.kind === 'alt'; }).map(matchCard).join('') +
       '<h2>Singles · holes 13–18</h2>' + st.matches.filter(function (m) { return m.kind === 'single'; }).map(matchCard).join('');
   }
@@ -421,7 +535,8 @@
     var html = '<div class="status">' + esc(t.name) + ' scramble: ' + (total ? total + ' <span class="topar">(' + vsPar(total, parPlayed) + ')</span>' : '–') + '</div>' +
       '<p class="muted small">One score per team. Lowest total over 6 holes takes 3 points, then 2, 1 and 0.</p>' +
       holePicker('scramble', holes, function (x) { return { v: mine[x] ? mine[x].s : '', cls: mine[x] ? 'done' : '' }; });
-    if (!can) return html + '<div class="note">' + esc(player(t.captain).name) + ', your captain, enters the scramble. Your own scoring starts on hole 7.</div>';
+    var ldCard = (ev().contests || []).some(function (c) { return c.id === 'ld' && c.hole === h; }) ? contestCard('ld') : '';
+    if (!can) return html + '<div class="note">' + esc(player(t.captain).name) + ', your captain, enters the scramble. Your own scoring starts on hole 7.</div>' + ldCard;
     var cur = mine[h];
     html += '<div class="entry"><h3>Hole ' + h + '</h3>' + holeLine(h) + '<div class="who">Team score for ' + esc(t.name) + '</div>' +
       stepper('scramble', h, cur ? cur.s : parOf(h)) +
@@ -432,7 +547,7 @@
         var v = mine[x] ? mine[x].s : null;
         return '<tr><td>' + x + '</td><td class="muted">' + parOf(x) + '</td><td>' + (v === null ? '–' : mark(v, parOf(x))) + '</td><td class="small">' + (v === null ? '' : nameOf(v, parOf(x))) + '</td></tr>';
       }).join('') + '</tbody></table></div>' + legend;
-    return html + pendingNote();
+    return html + ldCard + pendingNote();
   }
   function matchSection(pid, sec, sc) {
     var kind = sec.id, m = sec.match;
@@ -450,7 +565,9 @@
     var html = '<div class="status">' + esc(r.text) + '</div>' +
       '<p class="vsline">' + dot(r[mySide === 'a' ? 'teamA' : 'teamB']) + names(us) + ' <span class="muted">v</span> ' + names(them) + dot(r[mySide === 'a' ? 'teamB' : 'teamA']) + '</p>' +
       '<p class="muted small">' + (kind === 'alt' ? 'Alternate shot. You and ' + esc(player(partner).name) + ' both enter your pair’s score. If they don’t match, the hole is held until you agree.' :
-        'Singles match play. Enter your own score; ' + esc(player(them[0]).name) + ' enters theirs.') + ' 1 point.</p>';
+        'Singles match play. Enter your own score; ' + esc(player(them[0]).name) + ' enters theirs.') + ' 1 point.</p>' +
+      (r.finished ? '<div class="note done"><b>Match over: ' + esc(r.text) + '.</b> No need to enter any more holes for this match.</div>' : '') +
+      (r.held ? '<div class="note">Hole ' + r.held + ' isn’t settled yet, so later holes don’t count until it is.</div>' : '');
     html += holePicker(kind, cfg.holes, function (x) {
       var hr = r.holes.find(function (y) { return y.hole === x; });
       var e = myEntry(x);
@@ -486,6 +603,7 @@
         var res = x.winner === null ? '' : x.winner === 'halved' ? 'Halved' : x.winner === mySide ? 'Won' : 'Lost';
         return '<tr><td>' + x.hole + '</td><td class="muted">' + parOf(x.hole) + '</td><td>' + cellv(x[mySide]) + '</td><td>' + cellv(x[oppSide]) + '</td><td>' + res + '</td></tr>';
       }).join('') + '</tbody></table></div>' + legend;
+    (ev().contests || []).forEach(function (c) { if (c.hole === h && cfg.holes.indexOf(c.hole) >= 0) html += contestCard(c.id); });
     return html + pendingNote();
   }
   function pendingNote() {
@@ -529,6 +647,19 @@
       (bonus().length ? '<div class="tablewrap" style="margin-top:10px"><table><tbody>' + bonus().map(function (b) {
         return '<tr><td>' + dot(b.team) + esc(b.label) + '</td><td><b>' + fmt(b.points) + '</b></td><td><button type="button" class="linkbtn" style="margin:0;padding:4px 0" data-unbonus="' + b.id + '">Remove</button></td></tr>';
       }).join('') + '</tbody></table></div>' : '') +
+      S.contestResults(ev(), contestsState()).map(function (c) {
+        var st = (state.contests || {})[c.id] || {};
+        return '<h2>' + esc(c.name) + ' · hole ' + c.hole + '</h2><div class="form">' +
+          (c.type === 'drive' ? '<p style="margin:0" class="small">' + (st.tee ? 'Tee set by ' + esc(st.tee.by || '') + ' (±' + Math.round(st.tee.acc) + ' m). Pat or you can set it from the hole ' + c.hole + ' card.' :
+            'Tee not set. Pat or you can set it standing on the tee, from the hole ' + c.hole + ' card. Until then players can mark their own tee.') + '</p>' +
+            (st.tee ? '<button class="btn ghost" type="button" data-admin-ct="clear-tee" data-cid="' + c.id + '">Clear the tee position</button>' : '') : '') +
+          (c.rows.length ? '<div class="tablewrap"><table><tbody>' + c.rows.map(function (r, i) {
+            return '<tr><td>' + (i + 1) + '. ' + dot(r.team) + esc(player(r.player).name) + '</td><td><b>' + (c.type === 'drive' ? r.value + ' yds' + (r.teeFrom === 'own' ? ' <small class="muted">own tee</small>' : '') : feetLabel(r.value)) + '</b></td>' +
+              '<td><button type="button" class="linkbtn" style="margin:0;padding:4px 0" data-admin-ct="remove" data-cid="' + c.id + '" data-pid="' + r.player + '">Remove</button></td></tr>';
+          }).join('') + '</tbody></table></div>' : '<p class="small muted" style="margin:0">No entries yet.</p>') +
+          '<button class="btn ' + (c.closed ? 'ghost' : '') + '" type="button" data-admin-ct="' + (c.closed ? 'open' : 'close') + '" data-cid="' + c.id + '"' + (c.rows.length || c.closed ? '' : ' disabled') + '>' +
+          (c.closed ? 'Reopen entries' : 'Confirm the winner' + (c.leaders.length ? ': ' + c.leaders.map(function (r) { return esc(player(r.player).name); }).join(' and ') : '')) + '</button></div>';
+      }).join('') +
       '<h2>Correct a score</h2><form class="form" id="fix">' +
       '<label>Part<select name="kind" id="fixkind"><option value="scramble"' + (kind === 'scramble' ? ' selected' : '') + '>Scramble, holes 1–6 (team)</option><option value="alt"' + (kind === 'alt' ? ' selected' : '') + '>Alternate shot, holes 7–12 (player’s entry)</option><option value="single"' + (kind === 'single' ? ' selected' : '') + '>Singles, holes 13–18</option></select></label>' +
       '<label>' + (kind === 'scramble' ? 'Team' : 'Player') + '<select name="key">' + opts(kind) + '</select></label>' +
@@ -626,6 +757,17 @@
       return;
     }
     if (d.act === 'back') { ui.loginPlayer = null; ui.pin = ''; ui.loginErr = ''; render(); return; }
+    if (d.ct) {
+      if (d.ct === 'remove') { if (!confirm('Remove your entry?')) return; contestPost({ contest: d.cid, action: 'remove' }); return; }
+      var action = d.ct;
+      getFix(function (fix, err) {
+        if (err) { toast(err); render(); return; }
+        var body = { contest: 'ld', action: action };
+        if (action === 'ball') body.ball = fix; else body.tee = fix;
+        contestPost(body, action !== 'set-tee');
+      });
+      return;
+    }
     if (d.act === 'guide') { ui.guide = !ui.guide; render(); var gb = app.querySelector('[data-act="guide"]'); if (gb) gb.focus(); return; }
     if (d.act === 'info') { ui.info = !ui.info; render(); var ib = app.querySelector('.info'); if (ib) ib.focus(); return; }
     if (d.act === 'logout') {
@@ -665,6 +807,12 @@
         .catch(function () { prompt('Copy this link', txt); });
       return;
     }
+    if (d.adminCt) {
+      if ((d.adminCt === 'remove' || d.adminCt === 'clear-tee') && !confirm(d.adminCt === 'remove' ? 'Remove this entry?' : 'Clear the tee position?')) return;
+      api('/api/contest', { method: 'POST', body: { contest: d.cid, action: d.adminCt, player: d.pid } }).then(function (res) { setState(res.state); toast('Done'); })
+        .catch(function (er) { toast(er.message); });
+      return;
+    }
     if (d.unbonus) {
       if (!confirm('Remove this bonus award?')) return;
       api('/api/admin/bonus/delete', { method: 'POST', body: { id: d.unbonus } }).then(function () { toast('Bonus removed'); loadAdmin(); }).catch(function (er) { toast(er.message); });
@@ -695,6 +843,12 @@
   app.addEventListener('submit', function (e) {
     e.preventDefault();
     var f = new FormData(e.target);
+    if (e.target.id === 'pinform') {
+      var feet = Number(f.get('ft') || 0) + Number(f.get('in') || 0) / 12;
+      if (!(feet > 0)) { toast('Enter how far your ball is from the hole.'); return; }
+      contestPost({ contest: 'ctp', action: 'pin', feet: feet }, true);
+      return;
+    }
     if (e.target.id === 'bonusform') {
       api('/api/admin/bonus', { method: 'POST', body: { label: f.get('label'), team: f.get('team'), points: Number(f.get('points')) } })
         .then(function () { toast('Bonus added'); loadAdmin(); }).catch(function (er) { toast(er.message); });

@@ -5,8 +5,8 @@ A small web app for a one-day, four-team golf event on Thursday 24 December. The
 ## How players use it
 
 1. **Log in.** Open the app, tap your name from the full list of 16, and type your 4-digit PIN. Teams aren't shown on this screen.
-2. **Before 23 December.** You see the Christmas Eve home page with a countdown to Wednesday 23 December, **your own tee time** and **your own team colour only**. The ⓘ button next to the colour tells you to buy a shirt in that colour.
-3. **From 23 December.** The full app opens: your teammates, all four tee times, a countdown to your tee-off, the leaderboard, the matches and your scorecard.
+2. **Before 23 December.** You see the Christmas Eve home page with a countdown to Wednesday 23 December, **your own tee time** and **your own team colour only**. The ⓘ button next to the colour tells you to buy a hat in that colour and wear it wherever you can.
+3. **From 23 December.** The full app opens: all four teams with their tee times on the home page, a countdown to your tee-off, the leaderboard, the matches and your scorecard.
 
 **Tee times on 24 December:** Blue 8:24am, Red 8:32am, White 8:40am, Black 8:48am. Change them with `tee` on each team in `event.js`.
 
@@ -25,7 +25,11 @@ Rookwood Golf Course, Horsham. Everyone who logs in sees it on the home page, in
 - **Holes 13–18, singles:** each player enters their own score. A hole is decided once both players have entered. 8 matches, 1 point each.
 - **Bonus points:** the organiser adds these, for example longest drive or closest to the pin, in half-point steps. Each award goes to a team.
 
-A halved match is worth ½ to each side. Teams level on points share the place.
+- **Longest drive, hole 6 (GPS):** Pat (or Joe) stands on the tee and taps **Set the tee here**. Each player walks to their ball and taps **I'm at my ball**, and the phone averages several GPS readings and works out the yards. If the tee hasn't been set, players tap **I'm on the tee** before driving. Readings that are too weak, or not plausibly on hole 6, are refused.
+- **Nearest the pin, hole 16:** players whose tee shot is on the green measure to the hole and enter feet and inches.
+- **Contest points:** each contest is worth 1 point. The leader's team gets it "as it stands", and it counts as won once Joe taps **Confirm the winner** on the organiser page, which also closes entries.
+
+A halved match is worth ½ to each side. Matches are counted in hole order, and holes played after a match is won don't change the result. Teams level on points share the place.
 
 ## Pages
 
