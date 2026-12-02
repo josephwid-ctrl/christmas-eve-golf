@@ -1,0 +1,9 @@
+{
+  "name": "golf-day",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Live scoring for a one-day, four-team golf event",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node --test test/*.test.js" },
+  "engines": { "node": ">=18" }
+}

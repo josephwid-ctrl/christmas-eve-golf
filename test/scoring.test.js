@@ -1,0 +1,148 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const ev = require('../event.js');
+const S = require('../public/scoring.js');
+
+const empty = () => ({ scramble: {}, alt: {}, single: {} });
+const put = (map, key, hole, s) => { (map[key] = map[key] || {})[hole] = { s, ts: 1 }; };
+
+test('place points: no ties', () => {
+  const p = S.placePoints([{ id: 'a', total: 20 }, { id: 'b', total: 22 }, { id: 'c', total: 21 }, { id: 'd', total: 25 }], [3, 2, 1, 0]);
+  assert.deepStrictEqual(p, { a: 3, c: 2, b: 1, d: 0 });
+});
+
+test('place points: two tied first share 2.5', () => {
+  const p = S.placePoints([{ id: 'a', total: 20 }, { id: 'b', total: 20 }, { id: 'c', total: 21 }, { id: 'd', total: 25 }], [3, 2, 1, 0]);
+  assert.deepStrictEqual(p, { a: 2.5, b: 2.5, c: 1, d: 0 });
+});
+
+test('place points: three tied second share 1, all tied share 1.5', () => {
+  let p = S.placePoints([{ id: 'a', total: 19 }, { id: 'b', total: 20 }, { id: 'c', total: 20 }, { id: 'd', total: 20 }], [3, 2, 1, 0]);
+  assert.deepStrictEqual(p, { a: 3, b: 1, c: 1, d: 1 });
+  p = S.placePoints(['a', 'b', 'c', 'd'].map(id => ({ id, total: 24 })), [3, 2, 1, 0]);
+  assert.deepStrictEqual(p, { a: 1.5, b: 1.5, c: 1.5, d: 1.5 });
+});
+
+test('scramble: final only when all 6 holes entered for every team', () => {
+  const sc = empty();
+  ['red', 'blue', 'black', 'white'].forEach((t, i) => [1, 2, 3, 4, 5].forEach(h => put(sc.scramble, t, h, 4 + (i === 0 ? 0 : 1))));
+  let r = S.scramble(ev, sc);
+  assert.strictEqual(r.final, false);
+  assert.strictEqual(r.comparedHoles, 5);
+  assert.strictEqual(r.teams.find(t => t.id === 'red').points, 3);
+  ['red', 'blue', 'black', 'white'].forEach(t => put(sc.scramble, t, 6, 4));
+  r = S.scramble(ev, sc);
+  assert.strictEqual(r.final, true);
+  const pts = Object.fromEntries(r.teams.map(t => [t.id, t.points]));
+  assert.deepStrictEqual(pts, { red: 3, blue: 1, black: 1, white: 1 });
+});
+
+test('scramble: live ranking compares only holes every team has played', () => {
+  const sc = empty();
+  put(sc.scramble, 'red', 1, 4); put(sc.scramble, 'red', 2, 9); // red ahead on hole 2 but others not there
+  ['blue', 'black', 'white'].forEach(t => put(sc.scramble, t, 1, 5));
+  const r = S.scramble(ev, sc);
+  assert.strictEqual(r.comparedHoles, 1);
+  assert.strictEqual(r.teams.find(t => t.id === 'red').points, 3);
+});
+
+test('alternate shot: one entry counts, matching entries agree, different entries are disputed', () => {
+  const sc = empty();
+  put(sc.alt, 'pat', 7, 4);
+  assert.strictEqual(S.sideScore('alt', ['pat', 'bown'], 7, sc).state, 'one');
+  put(sc.alt, 'bown', 7, 4);
+  assert.strictEqual(S.sideScore('alt', ['pat', 'bown'], 7, sc).state, 'agreed');
+  put(sc.alt, 'bown', 7, 5);
+  const d = S.sideScore('alt', ['pat', 'bown'], 7, sc);
+  assert.strictEqual(d.state, 'disputed');
+  assert.strictEqual(d.value, null);
+});
+
+test('disputed hole is held and does not count', () => {
+  const sc = empty();
+  put(sc.alt, 'pat', 7, 4); put(sc.alt, 'bown', 7, 5); put(sc.alt, 'td', 7, 6);
+  const m = S.match(ev, 'alt', ev.alternate.matches[0], sc);
+  assert.strictEqual(m.decided, 0);
+  assert.strictEqual(m.disputed, 1);
+});
+
+test('match play: status text, early finish and points', () => {
+  const sc = empty();
+  const m0 = ev.singles.matches[0]; // TD (red) v Pat (blue)
+  // TD wins 13, 14, 15, 16 -> 4 up with 2 to play = won 4&2
+  [13, 14, 15].forEach(h => { put(sc.single, 'td', h, 3); put(sc.single, 'pat', h, 4); });
+  let m = S.match(ev, 'single', m0, sc);
+  assert.strictEqual(m.text, 'Red 3 up through 3');
+  assert.strictEqual(m.finished, false);
+  assert.deepStrictEqual(m.asItStands, { a: 1, b: 0 });
+  put(sc.single, 'td', 16, 3); put(sc.single, 'pat', 16, 4);
+  m = S.match(ev, 'single', m0, sc);
+  assert.strictEqual(m.finished, true);
+  assert.strictEqual(m.text, 'Red won 4&2');
+  assert.deepStrictEqual(m.points, { a: 1, b: 0 });
+});
+
+test('match play: only one player entered means hole not decided', () => {
+  const sc = empty();
+  put(sc.single, 'td', 13, 3);
+  const m = S.match(ev, 'single', ev.singles.matches[0], sc);
+  assert.strictEqual(m.decided, 0);
+  assert.strictEqual(m.text, 'Not started');
+});
+
+test('match play: halved after 18 and 1 up finish', () => {
+  const sc = empty();
+  ev.singles.holes.forEach(h => { put(sc.single, 'luke', h, 4); put(sc.single, 'connor', h, 4); });
+  let m = S.match(ev, 'single', ev.singles.matches[4], sc);
+  assert.strictEqual(m.text, 'Halved');
+  assert.deepStrictEqual(m.points, { a: 0.5, b: 0.5 });
+  put(sc.single, 'luke', 18, 3);
+  m = S.match(ev, 'single', ev.singles.matches[4], sc);
+  assert.strictEqual(m.text, 'Black won 1 up');
+});
+
+test('standings: full day adds up to 18 points', () => {
+  const sc = empty();
+  ['red', 'blue', 'black', 'white'].forEach((t, i) => ev.scramble.holes.forEach(h => put(sc.scramble, t, h, 4 + i)));
+  ev.alternate.matches.forEach(m => ev.alternate.holes.forEach(h => {
+    m.a.forEach(p => put(sc.alt, p, h, 4)); m.b.forEach(p => put(sc.alt, p, h, 5));
+  }));
+  ev.singles.matches.forEach(m => ev.singles.holes.forEach(h => { put(sc.single, m.a[0], h, 4); put(sc.single, m.b[0], h, 4); }));
+  const st = S.standings(ev, sc);
+  const total = st.rows.reduce((a, r) => a + r.wonTotal, 0);
+  assert.strictEqual(total, 18);
+  assert.strictEqual(st.totalPoints, 18);
+  const red = st.rows.find(r => r.id === 'red');
+  // red: scramble 3, alt (side b in A1, A2) 0, singles all halved: 4 x 0.5
+  assert.strictEqual(red.wonTotal, 3 + 0 + 2);
+  // blue: scramble 2 + alt 2 (side a won both) + singles 2 = 6, top
+  assert.strictEqual(st.rows[0].id, 'blue');
+  assert.strictEqual(st.rows[0].wonTotal, 6);
+});
+
+test('standings: nothing entered gives everyone the same projected total and shared rank', () => {
+  const st = S.standings(ev, empty());
+  st.rows.forEach(r => { assert.strictEqual(r.wonTotal, 0); assert.strictEqual(r.liveTotal, 4.5); assert.strictEqual(r.rank, 1); });
+});
+
+test('fmt halves', () => {
+  assert.strictEqual(S.fmt(2.5), '2½');
+  assert.strictEqual(S.fmt(0.5), '½');
+  assert.strictEqual(S.fmt(3), '3');
+});
+
+test('bonus points add to points won and the total on offer', () => {
+  const st = S.standings(ev, empty(), [{ id: 'x', label: 'Longest drive', team: 'black', points: 1 }, { id: 'y', label: 'Closest to the pin', team: 'black', points: 0.5 }]);
+  const black = st.rows.find(r => r.id === 'black');
+  assert.strictEqual(black.won.bonus, 1.5);
+  assert.strictEqual(black.wonTotal, 1.5);
+  assert.strictEqual(st.rows[0].id, 'black');
+  assert.strictEqual(st.totalPoints, 19.5);
+});
+
+test('teams level on points and as it stands share the place', () => {
+  const st = S.standings(ev, empty(), [{ id: 'x', label: 'A', team: 'red', points: 1 }, { id: 'y', label: 'B', team: 'blue', points: 1 }]);
+  assert.strictEqual(st.rows.find(r => r.id === 'red').rank, 1);
+  assert.strictEqual(st.rows.find(r => r.id === 'blue').rank, 1);
+  assert.strictEqual(st.rows.find(r => r.id === 'black').rank, 3);
+});

@@ -1,0 +1,19 @@
+# One-click set-up on Render: New > Blueprint, then pick this repository.
+services:
+  - type: web
+    name: christmas-eve-golf
+    runtime: node
+    region: frankfurt
+    plan: 0.5c-512mb
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: ADMIN_KEY
+        generateValue: true
+    disk:
+      name: golf-data
+      mountPath: /var/data
+      sizeGB: 1

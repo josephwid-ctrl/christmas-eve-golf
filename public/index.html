@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f4d32">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Xmas Eve Golf">
+<title>Christmas Eve Golf</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="#/">Christmas Eve Golf</a>
+  <span id="sync" class="sync" role="status" aria-live="polite"></span>
+</header>
+<main id="app" tabindex="-1"></main>
+<nav class="tabs" id="tabs" aria-label="Main" hidden>
+  <a href="#/" data-tab="home">Home</a>
+  <a href="#/board" data-tab="board">Leaderboard</a>
+  <a href="#/matches" data-tab="matches">Matches</a>
+  <a href="#/card" data-tab="card">My card</a>
+</nav>
+<div id="toast" class="toast" role="alert" hidden></div>
+<script src="scoring.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

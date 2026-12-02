@@ -1,0 +1,651 @@
+/* Christmas Eve Golf phone app. Scores save on the phone first, then sync. */
+(function () {
+  'use strict';
+  var S = window.GolfScoring;
+  var app = document.getElementById('app');
+  var LS = {
+    get: function (k, d) { try { var v = localStorage.getItem('golf.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem('golf.' + k, JSON.stringify(v)); } catch (e) {} }
+  };
+
+  var auth = LS.get('auth', null);            // { token } for a player, or { key } for the clubhouse screen
+  var state = LS.get('state', null);          // last state from the server
+  var roster = LS.get('roster', null);        // names for the login list
+  var queue = LS.get('queue', []);            // scores saved on this phone, not yet synced
+  var clockOffset = 0;                        // server time minus phone time
+  var online = navigator.onLine;
+  var live = false;
+  var syncing = false;
+  var ui = { seg: null, hole: {}, draft: {}, loginPlayer: null, pin: '', loginErr: '', info: false };
+
+  /* ---------- helpers ---------- */
+  function full() { return state && state.access === 'full' && state.event; }
+  function ev() { return state.event; }
+  function me() { return state && state.me; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function player(id) { return ev().players.find(function (p) { return p.id === id; }); }
+  function team(id) { return ev().teams.find(function (t) { return t.id === id; }); }
+  function names(ids) { return ids.map(function (id) { return esc(player(id).name); }).join(' and '); }
+  function captainTeam(pid) { return ev().teams.find(function (t) { return t.captain === pid; }); }
+  function dot(teamId) { var t = team(teamId); return '<span class="dot" style="background:' + t.colour + '" aria-hidden="true"></span>'; }
+  function fmt(n) { return S.fmt(n); }
+  function bonus() { return (state && state.bonus) || []; }
+  function now() { return Date.now() + clockOffset; }
+
+  // Server scores with this phone's unsynced entries laid on top.
+  function scores() {
+    var base = state && state.scores ? JSON.parse(JSON.stringify(state.scores)) : { scramble: {}, alt: {}, single: {} };
+    queue.forEach(function (e) {
+      var m = base[e.kind];
+      if (e.s === null) { if (m[e.key]) delete m[e.key][e.hole]; }
+      else (m[e.key] = m[e.key] || {})[e.hole] = { s: e.s, ts: e.ts, pending: true };
+    });
+    return base;
+  }
+
+  /* ---------- talking to the server ---------- */
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = { 'Content-Type': 'application/json' };
+    if (auth && auth.token) headers['X-Token'] = auth.token;
+    if (auth && auth.key) headers['X-Admin-Key'] = auth.key;
+    return fetch(path, { method: opts.method || 'GET', headers: headers, body: opts.body ? JSON.stringify(opts.body) : undefined, cache: 'no-store' })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok) { var err = new Error(j.error || 'Request failed'); err.status = r.status; throw err; }
+          return j;
+        });
+      });
+  }
+  function setState(s) {
+    if (!s) return;
+    var wasFull = full();
+    clockOffset = s.serverTime ? s.serverTime - Date.now() : clockOffset;
+    state = s;
+    if (auth && auth.token) LS.set('state', s);
+    if (!wasFull && full()) ui.seg = null;
+    render();
+  }
+  function setSync() {
+    var el = document.getElementById('sync');
+    if (!auth) { el.textContent = ''; el.className = 'sync hidden'; return; }
+    var n = queue.length;
+    if (!online || !live) { el.className = 'sync off'; el.textContent = n ? 'Offline · ' + n + ' saved on phone' : 'Offline'; }
+    else if (n) { el.className = 'sync wait'; el.textContent = 'Syncing ' + n + '…'; }
+    else { el.className = 'sync'; el.textContent = 'Live'; }
+  }
+  function toast(msg) {
+    var t = document.getElementById('toast');
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(toast.t); toast.t = setTimeout(function () { t.hidden = true; }, 3500);
+  }
+  function flush() {
+    if (syncing || !queue.length || !auth || !auth.token) { setSync(); return; }
+    syncing = true; setSync();
+    api('/api/scores', { method: 'POST', body: { entries: queue.slice(0, 100) } }).then(function (res) {
+      var done = {};
+      res.results.forEach(function (r) { done[r.id] = true; if (r.status === 'rejected') toast('Not saved: ' + r.reason); });
+      queue = queue.filter(function (e) { return !done[e.id]; });
+      LS.set('queue', queue);
+      online = true; syncing = false;
+      setState(res.state);
+      if (queue.length) flush();
+    }).catch(function (err) {
+      syncing = false;
+      if (err.status === 401) { toast('Your login has expired. Log in again to sync.'); logout(true); }
+      setSync();
+    });
+  }
+  function addScore(kind, key, hole, s) {
+    queue = queue.filter(function (e) { return !(e.kind === kind && e.key === key && e.hole === hole); });
+    queue.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), kind: kind, key: key, hole: hole, s: s, ts: now() });
+    LS.set('queue', queue);
+    render();
+    flush();
+  }
+  function refresh() {
+    if (!auth) return Promise.resolve();
+    return api('/api/state').then(function (s) { online = true; setState(s); })
+      .catch(function (e) { if (e.status === 401) logout(true); });
+  }
+
+  var es = null;
+  function connect() {
+    if (es) { es.close(); es = null; }
+    if (!auth) return;
+    var q = auth.token ? 't=' + encodeURIComponent(auth.token) : 'key=' + encodeURIComponent(auth.key);
+    try { es = new EventSource('/api/events?' + q); } catch (e) { return; }
+    es.addEventListener('state', function (m) {
+      live = true; online = true;
+      try { setState(JSON.parse(m.data)); } catch (e) {}
+      flush();
+    });
+    es.onerror = function () { live = false; setSync(); };
+  }
+  window.addEventListener('online', function () { online = true; connect(); flush(); });
+  window.addEventListener('offline', function () { online = false; live = false; setSync(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { connect(); flush(); } });
+  setInterval(function () { flush(); if (!live) refresh().then(function () { if (online) connect(); }); }, 15000);
+
+  function logout(keepQueue) {
+    auth = null; state = null; LS.set('auth', null); LS.set('state', null);
+    if (!keepQueue) { queue = []; LS.set('queue', []); }
+    if (es) { es.close(); es = null; }
+    ui = { seg: null, hole: {}, draft: {}, loginPlayer: null, pin: '', loginErr: '', info: false };
+    location.hash = '#/login';
+    render();
+  }
+
+  /* ---------- login: every name, then a PIN ---------- */
+  function loadRoster() {
+    return fetch('/api/players', { cache: 'no-store' }).then(function (r) { return r.json(); })
+      .then(function (j) { roster = j; LS.set('roster', j); render(); }).catch(function () {});
+  }
+  function loginView() {
+    if (ui.loginPlayer) {
+      var p = roster.players.find(function (x) { return x.id === ui.loginPlayer; });
+      var boxes = [0, 1, 2, 3].map(function (i) { return '<span>' + (ui.pin[i] ? '•' : '') + '</span>'; }).join('');
+      var keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'].map(function (k) {
+        if (!k) return '<span></span>';
+        return '<button type="button" data-key="' + k + '"' + (k === 'del' ? ' aria-label="Delete"' : '') + '>' + (k === 'del' ? '⌫' : k) + '</button>';
+      }).join('');
+      return '<div class="login"><h1>Hi ' + esc(p.name) + '</h1><p class="muted">Enter your 4-digit PIN.</p>' +
+        '<div class="pin" aria-label="PIN entered: ' + ui.pin.length + ' of 4 digits">' + boxes + '</div>' +
+        '<p class="err" role="alert">' + esc(ui.loginErr) + '</p><div class="keypad">' + keys + '</div>' +
+        '<button class="linkbtn" type="button" data-act="back">Not ' + esc(p.name) + '? Pick again</button></div>';
+    }
+    var list = roster ? roster.players.map(function (p) {
+      return '<button type="button" data-player="' + p.id + '">' + esc(p.name) + '</button>';
+    }).join('') : '<p class="muted">' + (online ? 'Loading names…' : 'You’re offline. Logging in needs signal once.') + '</p>';
+    return '<div class="login">' + scene(false) +
+      '<h1 class="xtitle">Christmas Eve Golf</h1><p class="xdate">Thursday 24 December</p>' +
+      '<h2>Who are you?</h2><p class="muted">Pick your name, then enter your PIN.</p><div class="pick names">' + list + '</div></div>';
+  }
+  function tryLogin() {
+    api('/api/login', { method: 'POST', body: { player: ui.loginPlayer, pin: ui.pin } }).then(function (r) {
+      auth = { token: r.token }; LS.set('auth', auth);
+      ui = { seg: null, hole: {}, draft: {}, loginPlayer: null, pin: '', loginErr: '', info: false };
+      return refresh().then(function () { connect(); location.hash = '#/'; });
+    }).catch(function (err) {
+      ui.pin = ''; ui.loginErr = err.status ? err.message : 'No signal. Try again when you have a connection.';
+      render();
+    });
+  }
+
+  /* ---------- Christmas Eve home ---------- */
+  function scene(small) {
+    // Night sky over a snowy green: flag pin strung with lights, a ball by the cup.
+    var lights = '';
+    var cols = ['#ff5a4e', '#ffd34d', '#5fd17a', '#6aa8ff'];
+    for (var i = 0; i < 9; i++) {
+      var y = 46 + i * 9, x = 236 + Math.sin(i * 1.3) * 7;
+      lights += '<circle class="bulb" style="animation-delay:' + (i * 0.35) + 's" cx="' + x.toFixed(1) + '" cy="' + y + '" r="3.2" fill="' + cols[i % 4] + '"/>';
+    }
+    var stars = '';
+    [[30, 30], [80, 18], [140, 40], [300, 22], [350, 46], [190, 14], [110, 70], [330, 80], [60, 92]].forEach(function (s, i) {
+      stars += '<circle cx="' + s[0] + '" cy="' + s[1] + '" r="' + (i % 3 === 0 ? 1.8 : 1.1) + '" fill="#fff" opacity=".85"/>';
+    });
+    return '<div class="scene' + (small ? ' small' : '') + '" aria-hidden="true"><svg viewBox="0 0 380 200" preserveAspectRatio="xMidYMax slice">' +
+      '<rect width="380" height="200" fill="#0b1f33"/>' + stars +
+      '<circle cx="318" cy="44" r="18" fill="#f4f1de"/><circle cx="326" cy="38" r="16" fill="#0b1f33"/>' +
+      '<path d="M0 150 Q 95 112 190 132 T 380 120 V200 H0Z" fill="#dfe9ef"/>' +
+      '<path d="M0 170 Q 120 140 230 156 T 380 150 V200 H0Z" fill="#ffffff"/>' +
+      '<ellipse cx="236" cy="158" rx="22" ry="5" fill="#2a6b45"/><ellipse cx="236" cy="158" rx="5" ry="1.8" fill="#0b1f33"/>' +
+      '<line x1="236" y1="40" x2="236" y2="158" stroke="#f4f1de" stroke-width="2.4"/>' +
+      '<path d="M236 40 L270 50 L236 61 Z" fill="#c8352b"/>' +
+      '<path d="M236 40 q -14 18 0 36 q 14 18 0 36 q -14 18 0 36" fill="none" stroke="#2c3b2f" stroke-width="1"/>' + lights +
+      '<circle cx="206" cy="160" r="5.5" fill="#fff" stroke="#b9c6cf" stroke-width="1"/>' +
+      '<path d="M60 150 l14 -36 l14 36z M66 128 l8 -20 l8 20z" fill="#1d5a3a"/><rect x="72" y="150" width="4" height="7" fill="#5b3b23"/>' +
+      '<path d="M320 140 l11 -28 l11 28z M325 123 l6 -15 l6 15z" fill="#1d5a3a"/><rect x="329" y="140" width="4" height="6" fill="#5b3b23"/>' +
+      '</svg><div class="snow"></div></div>';
+  }
+  function countdownTiles(target) {
+    var ms = Math.max(0, target - now());
+    var d = Math.floor(ms / 86400000), h = Math.floor(ms / 3600000) % 24, m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60;
+    var tile = function (n, l) { return '<div><b class="num">' + n + '</b><span>' + l + '</span></div>'; };
+    return '<div class="count" role="timer" aria-live="off">' + tile(d, d === 1 ? 'day' : 'days') + tile(h, 'hours') + tile(m, 'mins') + tile(s, 'secs') + '</div>';
+  }
+  function homeView() {
+    var m = me();
+    if (!m) return '<p class="muted">Loading…</p>';
+    var opens = Date.parse(state.opensAt);
+    var open = state.phase === 'open';
+    var t = m.team;
+    var html = scene(false) + '<h1 class="xtitle">Christmas Eve Golf</h1><p class="xdate">Thursday 24 December</p>' +
+      '<p class="hello">Hi ' + esc(m.name) + '.</p>';
+
+    if (!open) {
+      html += '<section class="xcard"><h2>' + (m.organiser ? 'The app opens for players in' : 'The app opens in') + '</h2>' +
+        '<div id="countdown">' + countdownTiles(opens) + '</div>' +
+        '<p class="muted small">Wednesday 23 December. ' + (m.organiser ? 'Players see this page until then. You can explore everything now.' :
+          'That’s when you’ll see your teammates, the draw and your scorecard.') + '</p></section>';
+    }
+
+    var shirt = t.id === 'black' ? 'black' : t.id === 'white' ? 'white' : t.name.toLowerCase();
+    html += '<section class="xcard colour"><div class="swatch ' + t.id + '" style="background:' + t.colour + '"></div>' +
+      '<div class="ctext"><span class="muted small">Your team colour</span><b>' + esc(t.name) + '</b></div>' +
+      '<button type="button" class="info" data-act="info" aria-expanded="' + ui.info + '" aria-controls="shirtinfo" aria-label="What this means for you">i</button>' +
+      '<div id="shirtinfo" class="infobox"' + (ui.info ? '' : ' hidden') + '><b>Buy a ' + shirt + ' shirt</b>' +
+      'Wear a ' + shirt + ' top on Christmas Eve so everyone can tell the teams apart on the course.' +
+      (open ? '' : ' Keep your colour to yourself: teams are revealed on 23 December.') + '</div></section>';
+
+    if (open || m.organiser) {
+      if (full()) {
+        var mates = ev().players.filter(function (p) { return p.team === t.id; });
+        var cap = team(t.id).captain;
+        html += '<section class="xcard"><h2>Team ' + esc(t.name) + '</h2><ul class="mates">' + mates.map(function (p) {
+          return '<li>' + esc(p.name) + (p.id === cap ? ' <span class="muted small">captain</span>' : '') + (p.id === m.id ? ' <span class="muted small">you</span>' : '') + '</li>';
+        }).join('') + '</ul></section>';
+        if (state.teeTime && Date.parse(state.teeTime) > now()) {
+          html += '<section class="xcard"><h2>Tee-off in</h2><div id="teeoff">' + countdownTiles(Date.parse(state.teeTime)) + '</div></section>';
+        }
+      }
+      html += '<a class="btn" href="#/card">Enter my scores</a><a class="btn ghost" href="#/board">Leaderboard</a>' +
+        (m.organiser ? '<a class="btn ghost" href="#/admin">Organiser tools</a>' : '');
+    }
+    html += '<button class="linkbtn" type="button" data-act="logout">Log out</button>';
+    return html;
+  }
+  setInterval(function () {
+    var r = route().name;
+    if (r !== 'home' || !state || !state.opensAt) return;
+    var c = document.getElementById('countdown');
+    if (c) {
+      c.innerHTML = countdownTiles(Date.parse(state.opensAt));
+      if (state.phase !== 'open' && now() >= Date.parse(state.opensAt)) refresh();
+    }
+    var tee = document.getElementById('teeoff');
+    if (tee && state.teeTime) tee.innerHTML = countdownTiles(Date.parse(state.teeTime));
+  }, 1000);
+
+  /* ---------- leaderboard and matches ---------- */
+  function leaderboard(tv) {
+    var st = S.standings(ev(), scores(), bonus());
+    var decided = st.rows.reduce(function (a, r) { return a + r.wonTotal; }, 0);
+    var rows = st.rows.map(function (r) {
+      var t = team(r.id);
+      return '<div class="team ' + r.id + '" style="background:' + t.colour + ';color:' + t.ink + '">' +
+        '<div class="pos">' + r.rank + '</div>' +
+        '<div><div class="nm">' + esc(r.name) + '</div>' +
+        '<div class="det">Scramble ' + fmt(r.live.scramble) + (st.scramble.final ? '' : ' (live)') +
+        ' · Pairs ' + fmt(r.live.alt) + ' · Singles ' + fmt(r.live.single) + (st.bonus.length ? ' · Bonus ' + fmt(r.won.bonus) : '') + '</div></div>' +
+        '<div class="pts"><b>' + fmt(r.wonTotal) + '</b><span>as it stands ' + fmt(r.liveTotal) + '</span></div></div>';
+    }).join('');
+    var html = '<h1>Leaderboard</h1>' +
+      '<p class="progress">' + fmt(decided) + ' of ' + fmt(st.totalPoints) + ' points decided' + (st.bonusPoints ? ', including ' + fmt(st.bonusPoints) + ' bonus' : '') +
+      '. Big number is points won; “as it stands” counts every match as it is right now.</p>' +
+      '<div class="board">' + rows + '</div>';
+    if (tv) return html;
+
+    html += '<h2>Scramble · holes 1–6</h2><div class="tablewrap"><table><thead><tr><th>Team</th>' +
+      ev().scramble.holes.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '<th>Total</th><th>Pts</th></tr></thead><tbody>' +
+      st.scramble.teams.map(function (t) {
+        return '<tr><td>' + dot(t.id) + esc(team(t.id).name) + '</td>' +
+          ev().scramble.holes.map(function (h) { return '<td>' + (t.holes[h] !== undefined ? t.holes[h] : '–') + '</td>'; }).join('') +
+          '<td><b>' + (t.played ? t.total : '–') + '</b></td><td>' + fmt(t.points) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="small muted">' + (st.scramble.final ? 'Scramble complete. Points are final.' :
+        st.scramble.comparedHoles ? 'Live points compare the ' + st.scramble.comparedHoles + ' hole' + (st.scramble.comparedHoles > 1 ? 's' : '') + ' every team has finished.' : 'Waiting for the first scores.') + '</p>';
+    if (st.bonus.length) {
+      html += '<h2>Bonus points</h2><div class="tablewrap"><table><tbody>' + st.bonus.map(function (b) {
+        return '<tr><td>' + dot(b.team) + esc(b.label) + '</td><td>' + esc(team(b.team).name) + '</td><td><b>' + fmt(b.points) + '</b></td></tr>';
+      }).join('') + '</tbody></table></div>';
+    }
+    var inPlay = st.matches.filter(function (m) { return m.started && !m.finished; });
+    html += '<h2>Matches in play</h2>' + (inPlay.length ? inPlay.map(matchCard).join('') :
+      '<p class="muted">No matches in play yet. They start on hole 7.</p>');
+    return html;
+  }
+  function matchCard(m) {
+    var strip = m.holes.map(function (h) {
+      var q = h.a.state === 'disputed' || h.b.state === 'disputed';
+      var bg = h.winner === 'a' ? team(m.teamA).colour : h.winner === 'b' ? team(m.teamB).colour : null;
+      var cls = q ? 'q' : h.winner === 'halved' ? 'h' : '';
+      var tip = 'Hole ' + h.hole + ': ' + (q ? 'scores don’t match' : h.winner === 'halved' ? 'halved' : h.winner ? team(h.winner === 'a' ? m.teamA : m.teamB).name + ' won' : 'not played');
+      return '<i class="' + cls + '" title="' + tip + '"' + (bg ? ' style="background:' + bg + ';border-color:#141618"' : '') + '></i>';
+    }).join('');
+    return '<div class="match"><div class="sides"><div>' + dot(m.teamA) + names(m.a) + '</div><div class="vs">v</div><div class="b">' + names(m.b) + dot(m.teamB) + '</div></div>' +
+      '<div class="st"><span>' + esc(m.text) + (m.disputed ? ' <span class="flag">check score</span>' : '') + '</span><span class="strip" aria-hidden="true">' + strip + '</span></div></div>';
+  }
+  function matchesView() {
+    var st = S.standings(ev(), scores(), bonus());
+    return '<h1>Matches</h1><h2>Alternate shot · holes 7–12</h2>' + st.matches.filter(function (m) { return m.kind === 'alt'; }).map(matchCard).join('') +
+      '<h2>Singles · holes 13–18</h2>' + st.matches.filter(function (m) { return m.kind === 'single'; }).map(matchCard).join('');
+  }
+
+  /* ---------- my card ---------- */
+  function sectionsFor(pid) {
+    var cap = captainTeam(pid);
+    var out = [{ id: 'scramble', label: 'Scramble', holes: '1–6', can: !!cap }];
+    var alt = ev().alternate.matches.find(function (m) { return m.a.indexOf(pid) >= 0 || m.b.indexOf(pid) >= 0; });
+    var sing = ev().singles.matches.find(function (m) { return m.a.indexOf(pid) >= 0 || m.b.indexOf(pid) >= 0; });
+    if (alt) out.push({ id: 'alt', label: 'Pairs', holes: '7–12', match: alt });
+    if (sing) out.push({ id: 'single', label: 'Singles', holes: '13–18', match: sing });
+    return out;
+  }
+  function firstOpenHole(holes, has) {
+    for (var i = 0; i < holes.length; i++) if (!has(holes[i])) return holes[i];
+    return holes[holes.length - 1];
+  }
+  function defaultSeg(pid, sc) {
+    var cap = captainTeam(pid);
+    if (cap && ev().scramble.holes.some(function (h) { return !(sc.scramble[cap.id] && sc.scramble[cap.id][h]); })) return 'scramble';
+    if (ev().alternate.holes.some(function (h) { return !(sc.alt[pid] && sc.alt[pid][h]); })) return 'alt';
+    return 'single';
+  }
+  function cardView() {
+    var pid = me().id, p = player(pid), t = team(p.team);
+    var sc = scores();
+    var secs = sectionsFor(pid);
+    if (!ui.seg) ui.seg = defaultSeg(pid, sc);
+    var html = '<h1>' + esc(p.name) + '</h1><p class="muted">' + dot(t.id) + esc(t.name) + (captainTeam(pid) ? ', captain' : '') + '</p>';
+    if (state.locked) html += '<div class="warn"><b>Scores are locked</b>The organiser has locked scoring. Ask Joe if something needs changing.</div>';
+    html += '<div class="seg" role="group" aria-label="Part of the round">' + secs.map(function (s) {
+      return '<button type="button" data-seg="' + s.id + '" aria-pressed="' + (ui.seg === s.id) + '">' + s.label + '<small>Holes ' + s.holes + '</small></button>';
+    }).join('') + '</div>';
+    var sec = secs.find(function (s) { return s.id === ui.seg; }) || secs[0];
+    html += sec.id === 'scramble' ? scrambleSection(pid, t, sc, sec.can) : matchSection(pid, sec, sc);
+    return html;
+  }
+  function holePicker(kind, holes, cell) {
+    return '<div class="holes" role="group" aria-label="Holes">' + holes.map(function (h) {
+      var c = cell(h);
+      return '<button type="button" data-hole="' + h + '" aria-pressed="' + (ui.hole[kind] === h) + '" class="' + (c.cls || '') + '" aria-label="Hole ' + h + (c.v !== '' ? ', ' + c.v : '') + '">' +
+        '<small>' + h + '</small><b>' + c.v + '</b></button>';
+    }).join('') + '</div>';
+  }
+  function stepper(kind, hole, start) {
+    var k = kind + hole;
+    if (ui.draft[k] === undefined) ui.draft[k] = start;
+    return '<div class="stepper"><button type="button" data-step="-1" aria-label="One less">−</button>' +
+      '<output aria-live="polite">' + ui.draft[k] + '</output>' +
+      '<button type="button" data-step="1" aria-label="One more">+</button></div>';
+  }
+  function scrambleSection(pid, t, sc, can) {
+    var holes = ev().scramble.holes;
+    var mine = sc.scramble[t.id] || {};
+    if (!ui.hole.scramble) ui.hole.scramble = firstOpenHole(holes, function (h) { return mine[h]; });
+    var h = ui.hole.scramble;
+    var total = holes.reduce(function (a, x) { return a + (mine[x] ? mine[x].s : 0); }, 0);
+    var html = '<div class="status">' + esc(t.name) + ' scramble: ' + (total || '–') + '</div>' +
+      '<p class="muted small">One score per team. Lowest total over 6 holes takes 3 points, then 2, 1 and 0.</p>' +
+      holePicker('scramble', holes, function (x) { return { v: mine[x] ? mine[x].s : '', cls: mine[x] ? 'done' : '' }; });
+    if (!can) return html + '<div class="note">' + esc(player(t.captain).name) + ', your captain, enters the scramble. Your own scoring starts on hole 7.</div>';
+    var cur = mine[h];
+    html += '<div class="entry"><h3>Hole ' + h + '</h3><div class="who">Team score for ' + esc(t.name) + '</div>' +
+      stepper('scramble', h, cur ? cur.s : 4) +
+      '<button class="btn" type="button" data-save="scramble">' + (cur ? 'Update hole ' + h : 'Save hole ' + h) + '</button>' +
+      (cur ? '<button class="linkbtn" type="button" data-clear="scramble">Clear hole ' + h + '</button>' : '') + '</div>';
+    return html + pendingNote();
+  }
+  function matchSection(pid, sec, sc) {
+    var kind = sec.id, m = sec.match;
+    var r = S.match(ev(), kind, m, sc);
+    var mySide = m.a.indexOf(pid) >= 0 ? 'a' : 'b';
+    var oppSide = mySide === 'a' ? 'b' : 'a';
+    var us = m[mySide], them = m[oppSide];
+    var partner = kind === 'alt' ? us.filter(function (x) { return x !== pid; })[0] : null;
+    var cfg = kind === 'alt' ? ev().alternate : ev().singles;
+    var map = kind === 'alt' ? sc.alt : sc.single;
+    var myEntry = function (h) { return map[pid] && map[pid][h]; };
+    if (!ui.hole[kind]) ui.hole[kind] = firstOpenHole(cfg.holes, myEntry);
+    var h = ui.hole[kind];
+
+    var html = '<div class="status">' + esc(r.text) + '</div>' +
+      '<p class="vsline">' + dot(r[mySide === 'a' ? 'teamA' : 'teamB']) + names(us) + ' <span class="muted">v</span> ' + names(them) + dot(r[mySide === 'a' ? 'teamB' : 'teamA']) + '</p>' +
+      '<p class="muted small">' + (kind === 'alt' ? 'Alternate shot. You and ' + esc(player(partner).name) + ' both enter your pair’s score. If they don’t match, the hole is held until you agree.' :
+        'Singles match play. Enter your own score; ' + esc(player(them[0]).name) + ' enters theirs.') + ' 1 point.</p>';
+    html += holePicker(kind, cfg.holes, function (x) {
+      var hr = r.holes.find(function (y) { return y.hole === x; });
+      var e = myEntry(x);
+      if (hr[mySide].state === 'disputed') return { v: e ? e.s : '!', cls: 'q' };
+      return { v: e ? e.s : '', cls: e ? 'done' : '' };
+    });
+
+    var hr = r.holes.find(function (y) { return y.hole === h; });
+    var mine = hr[mySide], theirs = hr[oppSide];
+    var e = myEntry(h);
+    var partnerVal = partner ? mine.entries[us.indexOf(partner)] : null;
+    var box = '<div class="entry"><h3>Hole ' + h + '</h3>';
+    if (kind === 'alt' && mine.state === 'disputed') {
+      box += '<div class="warn"><b>Scores don’t match</b>You entered ' + e.s + '. ' + esc(player(partner).name) + ' entered ' + partnerVal + '. Agree the score, then one of you changes it.</div>' +
+        '<div class="compare"><div><span class="muted small">You</span><b>' + e.s + '</b></div><div><span class="muted small">' + esc(player(partner).name) + '</span><b>' + partnerVal + '</b></div></div>' +
+        '<button class="btn" type="button" data-set="' + partnerVal + '">Change mine to ' + partnerVal + '</button>' +
+        '<button class="btn ghost" type="button" data-act="keep">Keep ' + e.s + '. ' + esc(player(partner).name) + ' needs to change theirs</button>';
+    } else {
+      var hasPartner = partnerVal !== null && partnerVal !== undefined;
+      box += '<div class="who">' + (kind === 'alt' ? 'Your pair’s score' : 'Your score') + '</div>' + stepper(kind, h, e ? e.s : (hasPartner ? partnerVal : 4));
+      if (kind === 'alt' && !e && hasPartner) box += '<div class="note">' + esc(player(partner).name) + ' entered ' + partnerVal + '. Save to confirm it.</div>';
+      if (kind === 'alt' && e && mine.state === 'one') box += '<div class="note">Waiting for ' + esc(player(partner).name) + ' to confirm.</div>';
+      if (kind === 'alt' && mine.state === 'agreed') box += '<div class="note">' + esc(player(partner).name) + ' agrees.</div>';
+      box += '<button class="btn" type="button" data-save="' + kind + '">' + (e ? 'Update hole ' + h : 'Save hole ' + h) + '</button>' +
+        (e ? '<button class="linkbtn" type="button" data-clear="' + kind + '">Clear hole ' + h + '</button>' : '');
+    }
+    var oppText = theirs.state === 'none' ? 'not entered yet' : theirs.state === 'disputed' ? 'their scores don’t match yet' : String(theirs.value) + (theirs.state === 'one' ? ' (not confirmed)' : '');
+    box += '<p class="small muted" style="text-align:center;margin:12px 0 0">' + names(them) + ': ' + oppText +
+      (hr.winner ? ' · ' + (hr.winner === 'halved' ? 'Hole halved' : hr.winner === mySide ? 'You won the hole' : 'You lost the hole') : '') + '</p></div>';
+    html += box + '<h2>Card</h2><div class="tablewrap"><table><thead><tr><th>Hole</th><th>' + (kind === 'alt' ? 'Us' : esc(me().name)) + '</th><th>' + (kind === 'alt' ? 'Them' : esc(player(them[0]).name)) + '</th><th>Hole</th></tr></thead><tbody>' +
+      r.holes.map(function (x) {
+        var cellv = function (s) { return s.state === 'disputed' ? '<span class="flag">check</span>' : s.value === null ? '–' : s.value; };
+        var res = x.winner === null ? '' : x.winner === 'halved' ? 'Halved' : x.winner === mySide ? 'Won' : 'Lost';
+        return '<tr><td>' + x.hole + '</td><td>' + cellv(x[mySide]) + '</td><td>' + cellv(x[oppSide]) + '</td><td>' + res + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    return html + pendingNote();
+  }
+  function pendingNote() {
+    if (!queue.length) return '';
+    return '<div class="note">' + queue.length + ' score' + (queue.length > 1 ? 's' : '') + ' saved on this phone. ' +
+      (online && live ? 'Sending now.' : 'They’ll send automatically when you have signal.') + '</div>';
+  }
+
+  /* ---------- organiser ---------- */
+  var admin = { data: null, err: '', kind: 'scramble' };
+  function loadAdmin() {
+    api('/api/admin/overview').then(function (d) { admin.data = d; admin.err = ''; render(); })
+      .catch(function (e) { admin.err = e.status === 401 ? 'Only the organiser can see this page.' : 'No connection to the server.'; render(); });
+  }
+  function adminView() {
+    if (!admin.data) return '<h1>Organiser</h1><p class="' + (admin.err ? 'err' : 'muted') + '">' + esc(admin.err || 'Loading…') + '</p>';
+    var d = admin.data;
+    var opts = function (kind) {
+      if (kind === 'scramble') return ev().teams.map(function (t) { return '<option value="' + t.id + '">' + esc(t.name) + '</option>'; }).join('');
+      return ev().players.map(function (p) { return '<option value="' + p.id + '">' + esc(p.name) + ' (' + esc(team(p.team).name) + ')</option>'; }).join('');
+    };
+    var kind = admin.kind;
+    var holes = kind === 'scramble' ? ev().scramble.holes : kind === 'alt' ? ev().alternate.holes : ev().singles.holes;
+    var opensDay = new Date(d.opensAt).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    return '<h1>Organiser</h1><p class="muted">Only you can see this. It can change any score.</p>' +
+      '<h2>Player access</h2><div class="form"><p style="margin:0">' + (d.open ? '<b>Open.</b> Players can see the full app' + (d.forceOpen ? ' (opened early by you)' : '') + '.' :
+        '<b>Countdown.</b> Players see the Christmas page and their colour until ' + esc(opensDay) + '.') + '</p>' +
+      (d.forceOpen ? '<button class="btn ghost" type="button" data-admin="close">Back to the countdown</button>' :
+        (d.open ? '' : '<button class="btn ghost" type="button" data-admin="open">Open the app to everyone now</button>')) +
+      '<button class="btn ghost" type="button" data-copy="' + esc(d.tvLink) + '">Copy clubhouse screen link</button></div>' +
+      '<h2>Scoring</h2><div class="form"><p style="margin:0">' + (d.locked ? '<b>Locked.</b> Players can’t change scores.' : 'Players can enter scores.') + '</p>' +
+      '<button class="btn ' + (d.locked ? '' : 'ghost') + '" type="button" data-admin="lock">' + (d.locked ? 'Unlock scores' : 'Lock all scores') + '</button>' +
+      '<button class="btn ghost" type="button" data-admin="csv">Download results (CSV)</button></div>' +
+      '<h2>Bonus points</h2><p class="small muted">For longest drive, closest to the pin or anything else you award on the day. They go straight onto the leaderboard.</p>' +
+      '<form class="form" id="bonusform"><label>Award<input name="label" maxlength="60" placeholder="Longest drive, hole 4" required></label>' +
+      '<div class="row2"><label>Team<select name="team">' + opts('scramble') + '</select></label>' +
+      '<label>Points<select name="points"><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option><option>3</option></select></label></div>' +
+      '<button class="btn" type="submit">Add bonus points</button></form>' +
+      (bonus().length ? '<div class="tablewrap" style="margin-top:10px"><table><tbody>' + bonus().map(function (b) {
+        return '<tr><td>' + dot(b.team) + esc(b.label) + '</td><td><b>' + fmt(b.points) + '</b></td><td><button type="button" class="linkbtn" style="margin:0;padding:4px 0" data-unbonus="' + b.id + '">Remove</button></td></tr>';
+      }).join('') + '</tbody></table></div>' : '') +
+      '<h2>Correct a score</h2><form class="form" id="fix">' +
+      '<label>Part<select name="kind" id="fixkind"><option value="scramble"' + (kind === 'scramble' ? ' selected' : '') + '>Scramble, holes 1–6 (team)</option><option value="alt"' + (kind === 'alt' ? ' selected' : '') + '>Alternate shot, holes 7–12 (player’s entry)</option><option value="single"' + (kind === 'single' ? ' selected' : '') + '>Singles, holes 13–18</option></select></label>' +
+      '<label>' + (kind === 'scramble' ? 'Team' : 'Player') + '<select name="key">' + opts(kind) + '</select></label>' +
+      '<div class="row2"><label>Hole<select name="hole">' + holes.map(function (h) { return '<option>' + h + '</option>'; }).join('') + '</select></label>' +
+      '<label>Score (blank clears)<input name="s" type="number" inputmode="numeric" min="1" max="15"></label></div>' +
+      '<button class="btn" type="submit">Save correction</button></form>' +
+      '<p class="small muted">For alternate shot, correct both partners’ entries so they match.</p>' +
+      '<h2>Player logins</h2><p class="small muted">Give each player their PIN. They pick their name and type it in. Or send them their own link, which logs them straight in.</p>' +
+      '<div class="tablewrap"><table><thead><tr><th>Player</th><th>PIN</th><th>Link</th></tr></thead><tbody>' +
+      d.logins.map(function (l) {
+        return '<tr><td>' + dot(l.team) + esc(l.name) + (l.captain ? ' <small class="muted">captain</small>' : '') + (l.organiser ? ' <small class="muted">organiser</small>' : '') + '</td><td class="num"><b>' + l.pin + '</b></td>' +
+          '<td><button type="button" class="linkbtn" style="margin:0;padding:4px 0" data-copy="' + esc(l.link) + '">Copy link</button></td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<h2>Activity</h2><ul class="log">' + (d.log.length ? d.log.map(function (x) {
+        var tm = new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+        return '<li><b>' + tm + '</b> ' + esc(x.by) + ': ' + esc(x.what) + (x.hole ? ', hole ' + x.hole + ' ' + (x.from === null ? '' : x.from + ' → ') + (x.to === null ? 'cleared' : x.to) : '') + '</li>';
+      }).join('') : '<li class="muted">Nothing yet.</li>') + '</ul>' +
+      '<h2>Start again</h2><div class="form"><p style="margin:0" class="small">Clears every score and bonus award. A backup copy is kept on the server.</p>' +
+      '<button class="btn danger" type="button" data-admin="reset">Clear all scores</button></div>';
+  }
+
+  /* ---------- router ---------- */
+  function route() {
+    var h = location.hash.replace(/^#/, '') || '/';
+    var parts = h.split('/').filter(Boolean);
+    return { name: parts[0] || 'home', arg: parts[1] };
+  }
+  function render() {
+    setSync();
+    var r = route();
+    var tv = r.name === 'tv';
+    var isFull = !!full();
+    var m = me();
+    document.body.classList.toggle('tv', tv);
+    document.body.classList.toggle('xmas', !tv && (r.name === 'home' || r.name === 'login' || !auth));
+    document.getElementById('tabs').hidden = !(auth && auth.token && isFull);
+    var tab = { home: 'home', board: 'board', matches: 'matches', card: 'card' }[r.name] || '';
+    document.querySelectorAll('.tabs a').forEach(function (a) {
+      if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+
+    var html;
+    if (tv) html = isFull ? leaderboard(true) : '<h1>Loading…</h1>';
+    else if (!auth || !auth.token) html = loginView();
+    else if (!state) html = '<p class="muted">Loading…</p>';
+    else if (r.name === 'admin' && m && m.organiser && isFull) html = adminView();
+    else if (!isFull || r.name === 'home' || r.name === 'login' || r.name === 'admin') html = homeView();
+    else if (r.name === 'matches') html = matchesView();
+    else if (r.name === 'board') html = leaderboard(false);
+    else if (r.name === 'card') html = cardView();
+    else html = homeView();
+    var y = window.scrollY;
+    app.innerHTML = html;
+    window.scrollTo(0, y);
+  }
+  var lastRoute = null;
+  function onHash() {
+    var r = route();
+    if (r.name === 'k' && r.arg) {
+      var token = r.arg;
+      auth = { token: token };
+      api('/api/state').then(function (s) {
+        LS.set('auth', auth); queue = []; LS.set('queue', []); ui.seg = null; ui.hole = {};
+        setState(s); connect(); location.replace('#/');
+      }).catch(function (e) {
+        auth = LS.get('auth', null);
+        toast(e.status === 401 ? 'That login link isn’t valid. Ask Joe for yours.' : 'No signal. Open your link again when you have a connection.');
+        location.replace('#/login');
+      });
+      return;
+    }
+    if (r.name === 'tv' && r.arg) {
+      if (!auth || auth.key !== r.arg) { auth = { key: r.arg }; state = null; refresh().then(connect); }
+    } else if (auth && auth.key) {
+      auth = LS.get('auth', null); state = LS.get('state', null); refresh(); connect();
+    }
+    if (r.name === 'admin') { admin.data = null; loadAdmin(); }
+    if (!auth && !(r.name === 'tv')) loadRoster();
+    var key = r.name + '/' + (r.arg || '');
+    render();
+    if (key !== lastRoute) { window.scrollTo(0, 0); app.focus({ preventScroll: true }); lastRoute = key; }
+  }
+  window.addEventListener('hashchange', onHash);
+
+  /* ---------- taps ---------- */
+  app.addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    var d = b.dataset;
+    if (d.player) { ui.loginPlayer = d.player; ui.pin = ''; ui.loginErr = ''; render(); return; }
+    if (d.key) {
+      if (d.key === 'del') ui.pin = ui.pin.slice(0, -1); else if (ui.pin.length < 4) ui.pin += d.key;
+      ui.loginErr = ''; render();
+      if (ui.pin.length === 4) tryLogin();
+      return;
+    }
+    if (d.act === 'back') { ui.loginPlayer = null; ui.pin = ''; ui.loginErr = ''; render(); return; }
+    if (d.act === 'info') { ui.info = !ui.info; render(); var ib = app.querySelector('.info'); if (ib) ib.focus(); return; }
+    if (d.act === 'logout') {
+      if (queue.length && !confirm(queue.length + ' scores haven’t synced yet. Log out anyway? They will be lost.')) return;
+      logout(false); return;
+    }
+    if (d.act === 'keep') { toast('Kept. Ask your partner to change their score to match.'); return; }
+    if (d.seg) { ui.seg = d.seg; render(); return; }
+    if (d.hole) { ui.hole[ui.seg] = Number(d.hole); render(); return; }
+    if (d.step) {
+      var k = ui.seg + ui.hole[ui.seg];
+      ui.draft[k] = Math.max(1, Math.min(15, (ui.draft[k] || 4) + Number(d.step)));
+      var out = app.querySelector('.stepper output'); if (out) out.textContent = ui.draft[k];
+      return;
+    }
+    if (d.save || d.clear || d.set) {
+      if (state.locked) { toast('Scores are locked by the organiser.'); return; }
+      var kind = ui.seg, hole = ui.hole[kind];
+      var keyId = kind === 'scramble' ? captainTeam(me().id).id : me().id;
+      var val = d.clear ? null : d.set ? Number(d.set) : ui.draft[kind + hole];
+      delete ui.draft[kind + hole];
+      addScore(kind, keyId, hole, val);
+      if (d.save) {
+        var holes = kind === 'scramble' ? ev().scramble.holes : kind === 'alt' ? ev().alternate.holes : ev().singles.holes;
+        var i = holes.indexOf(hole);
+        if (i < holes.length - 1) ui.hole[kind] = holes[i + 1];
+        toast('Hole ' + hole + ' saved' + (online && live ? '' : ' on this phone. It will send when you have signal'));
+      }
+      render();
+      return;
+    }
+    if (d.copy) {
+      var txt = d.copy;
+      (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () { toast('Link copied'); })
+        .catch(function () { prompt('Copy this link', txt); });
+      return;
+    }
+    if (d.unbonus) {
+      if (!confirm('Remove this bonus award?')) return;
+      api('/api/admin/bonus/delete', { method: 'POST', body: { id: d.unbonus } }).then(function () { toast('Bonus removed'); loadAdmin(); }).catch(function (er) { toast(er.message); });
+      return;
+    }
+    if (d.admin === 'open' || d.admin === 'close') {
+      if (d.admin === 'open' && !confirm('Open the full app to all players now? They’ll see their teams and the draw.')) return;
+      api('/api/admin/open', { method: 'POST', body: { open: d.admin === 'open' } }).then(function () { toast(d.admin === 'open' ? 'App open to everyone' : 'Back to the countdown'); loadAdmin(); }).catch(function (er) { toast(er.message); });
+      return;
+    }
+    if (d.admin === 'lock') {
+      api('/api/admin/lock', { method: 'POST', body: { locked: !admin.data.locked } }).then(loadAdmin).catch(function (er) { toast(er.message); });
+      return;
+    }
+    if (d.admin === 'csv') {
+      fetch('/api/admin/export.csv', { headers: { 'X-Token': auth.token } }).then(function (r) { return r.blob(); }).then(function (blob) {
+        var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'christmas-eve-golf-results.csv';
+        document.body.appendChild(a); a.click(); a.remove();
+      }).catch(function () { toast('Download failed. Check your signal.'); });
+      return;
+    }
+    if (d.admin === 'reset') {
+      if (prompt('This clears every score and bonus award. Type RESET to confirm.') !== 'RESET') return;
+      api('/api/admin/reset', { method: 'POST', body: { confirm: 'RESET' } }).then(function () { toast('All scores cleared'); loadAdmin(); }).catch(function (er) { toast(er.message); });
+    }
+  });
+  app.addEventListener('change', function (e) { if (e.target.id === 'fixkind') { admin.kind = e.target.value; render(); } });
+  app.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var f = new FormData(e.target);
+    if (e.target.id === 'bonusform') {
+      api('/api/admin/bonus', { method: 'POST', body: { label: f.get('label'), team: f.get('team'), points: Number(f.get('points')) } })
+        .then(function () { toast('Bonus added'); loadAdmin(); }).catch(function (er) { toast(er.message); });
+    } else if (e.target.id === 'fix') {
+      api('/api/admin/score', { method: 'POST', body: { kind: f.get('kind'), key: f.get('key'), hole: Number(f.get('hole')), s: f.get('s') === '' ? null : Number(f.get('s')) } })
+        .then(function () { toast('Correction saved'); loadAdmin(); }).catch(function (er) { toast(er.message); });
+    }
+  });
+
+  /* ---------- start ---------- */
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+  if (!auth && route().name !== 'tv' && route().name !== 'k') location.replace('#/login');
+  onHash();
+  if (auth && auth.token) { refresh(); connect(); }
+})();
