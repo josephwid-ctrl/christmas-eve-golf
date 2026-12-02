@@ -14,6 +14,43 @@
     teeTime: null,
     // Organisers: see everything at any time and get the organiser tools.
     organisers: ['joe'],
+    // Course details: shown to everyone who logs in, countdown included.
+    // Hole data from published scorecards; check it against the club's card.
+    course: {
+      name: 'Rookwood Golf Course',
+      address: 'Robin Hood Lane, Warnham, Horsham RH12 3RR',
+      phone: '01403 252123',
+      website: 'https://www.rookwoodgolfcourse.co.uk/',
+      maps: 'https://www.google.com/maps/search/?api=1&query=Rookwood+Golf+Course+Robin+Hood+Lane+Horsham+RH12+3RR',
+      tee: 'yellow',
+      about: 'Public parkland course just off the A24 Horsham bypass. Lots of short par 4s where placing your tee shot matters more than length.',
+      facts: [
+        'Open 8am to dusk',
+        'Bar and food in the clubhouse',
+        'Golf shop, changing rooms and showers',
+        'Club hire available'
+      ],
+      holes: [
+        { n: 1, par: 5, si: 12, yds: { white: 488, yellow: 478, red: 433 } },
+        { n: 2, par: 4, si: 6, yds: { white: 327, yellow: 289, red: 256 } },
+        { n: 3, par: 4, si: 10, yds: { white: 304, yellow: 294, red: 277 } },
+        { n: 4, par: 5, si: 2, yds: { white: 509, yellow: 499, red: 445 } },
+        { n: 5, par: 4, si: 16, yds: { white: 326, yellow: 316, red: 295 } },
+        { n: 6, par: 4, si: 8, yds: { white: 342, yellow: 336, red: 328 } },
+        { n: 7, par: 4, si: 4, yds: { white: 381, yellow: 371, red: 343 } },
+        { n: 8, par: 3, si: 18, yds: { white: 110, yellow: 98, red: 87 } },
+        { n: 9, par: 4, si: 14, yds: { white: 288, yellow: 257, red: 244 } },
+        { n: 10, par: 4, si: 9, yds: { white: 369, yellow: 357, red: 350 } },
+        { n: 11, par: 3, si: 13, yds: { white: 163, yellow: 151, red: 120 } },
+        { n: 12, par: 5, si: 1, yds: { white: 542, yellow: 527, red: 449 } },
+        { n: 13, par: 3, si: 15, yds: { white: 168, yellow: 159, red: 133 } },
+        { n: 14, par: 4, si: 3, yds: { white: 369, yellow: 359, red: 347 } },
+        { n: 15, par: 5, si: 11, yds: { white: 564, yellow: 536, red: 498 } },
+        { n: 16, par: 3, si: 17, yds: { white: 163, yellow: 155, red: 141 } },
+        { n: 17, par: 4, si: 7, yds: { white: 393, yellow: 383, red: 317 } },
+        { n: 18, par: 4, si: 5, yds: { white: 455, yellow: 443, red: 402 } }
+      ]
+    },
     teams: [
       { id: 'red', name: 'Red', colour: '#c8352b', ink: '#ffffff', captain: 'td' },
       { id: 'blue', name: 'Blue', colour: '#1f56c2', ink: '#ffffff', captain: 'pat' },

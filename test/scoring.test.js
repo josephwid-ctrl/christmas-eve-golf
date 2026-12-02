@@ -146,3 +146,12 @@ test('teams level on points and as it stands share the place', () => {
   assert.strictEqual(st.rows.find(r => r.id === 'blue').rank, 1);
   assert.strictEqual(st.rows.find(r => r.id === 'black').rank, 3);
 });
+
+test('course data: 18 holes, par 72, each stroke index used once', () => {
+  const h = ev.course.holes;
+  assert.strictEqual(h.length, 18);
+  assert.deepStrictEqual(h.map(x => x.n), Array.from({ length: 18 }, (_, i) => i + 1));
+  assert.strictEqual(h.reduce((a, x) => a + x.par, 0), 72);
+  assert.strictEqual(new Set(h.map(x => x.si)).size, 18);
+  h.forEach(x => assert.ok(x.yds[ev.course.tee] > 0));
+});

@@ -79,7 +79,7 @@ function meFor(w) {
 function stateFor(w) {
   const open = isOpen();
   const base = { phase: open ? 'open' : 'countdown', name: ev.name, opensAt: ev.opensAt, eventDate: ev.eventDate,
-    teeTime: ev.teeTime, serverTime: Date.now(), me: meFor(w), forceOpen: db.forceOpen };
+    teeTime: ev.teeTime, serverTime: Date.now(), me: meFor(w), forceOpen: db.forceOpen, course: ev.course };
   if (!(open || w.organiser)) return Object.assign(base, { access: 'countdown' });
   const pub = Object.assign({}, ev); delete pub.organisers;
   return Object.assign(base, { access: 'full', event: pub, scores: db.scores, bonus: db.bonus, locked: db.locked, version: db.version });

@@ -1,5 +1,5 @@
 /* Keeps the app working without signal. Scores themselves are queued by app.js. */
-var CACHE = 'golf-day-v2';
+var CACHE = 'golf-day-v3';
 var SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'scoring.js', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));

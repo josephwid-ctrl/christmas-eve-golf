@@ -227,3 +227,22 @@ body.xmas :focus-visible { outline-color: var(--gold); }
 body.xmas .pick button { background: var(--night-2); border-color: #24476a; color: var(--snow); justify-content: center; text-align: center; }
 body.xmas .pin span { background: var(--night-2); border-color: #24476a; color: var(--snow); }
 body.xmas .keypad button { background: var(--night-2); border-color: #24476a; color: var(--snow); }
+
+/* course */
+.holeline { text-align: center; font: 700 18px var(--num); letter-spacing: .02em; color: var(--green); margin-top: 2px; }
+.topar { font-size: 22px; color: var(--muted); }
+.parrow td { color: var(--muted); font-size: 13px; background: var(--green-soft); }
+.course h2 { margin: 2px 0 4px; font-size: 28px; }
+.cstats { color: var(--gold); font-size: 20px; font-weight: 700; margin: 0 !important; }
+.facts { margin: 10px 0 0; padding-left: 18px; }
+.facts li { margin: 3px 0; }
+.addr { font-weight: 600; }
+.clinks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.clinks .btn { margin-top: 12px; }
+.course .btn + .btn { margin-top: 12px; }
+.guide { margin-top: 12px; }
+.guide table { background: var(--night); border-radius: 12px; overflow: hidden; }
+.guide th, .guide td { border-bottom-color: #24476a; color: var(--snow); font-size: 15px; padding: 7px 6px; }
+.guide th { color: var(--frost); }
+.guide tr.split td { border-top: 2px solid var(--gold); }
+.course > a.small { display: inline-block; margin-top: 12px; }

@@ -10,6 +10,10 @@ A small web app for a one-day, four-team golf event on Thursday 24 December. The
 
 **Joe W is the organiser.** He sees the full app at any time and gets the organiser tools. To add another organiser, put their id in `organisers` in `event.js`.
 
+## The course
+
+Rookwood Golf Course, Horsham. Everyone who logs in sees it on the home page, including during the countdown. It shows the address, directions and phone, plus a hole-by-hole guide with par, yardage and stroke index for each hole. The scorecard shows the par, yards and stroke index for the hole being entered, and the scramble shows the score against par. Course details live under `course` in `event.js`. The hole data comes from published scorecards for the yellow tees; to show another set of tees, change `tee` there.
+
 ## Scoring
 
 - **Holes 1–6, scramble:** each captain (Pat, TD, Tim, Jake) enters one score per hole for the team. The lowest total over 6 holes gets 3 points, then 2, 1 and 0. Tied teams share the points for the places they cover.
