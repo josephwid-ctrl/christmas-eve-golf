@@ -25,6 +25,7 @@
     course: {
       name: 'Rookwood Golf Course',
       address: 'Robin Hood Lane, Warnham, Horsham RH12 3RR',
+      lat: 51.080, lng: -0.348,   // for the weather forecast
       phone: '01403 252123',
       website: 'https://www.rookwoodgolfcourse.co.uk/',
       maps: 'https://www.google.com/maps/search/?api=1&query=Rookwood+Golf+Course+Robin+Hood+Lane+Horsham+RH12+3RR',

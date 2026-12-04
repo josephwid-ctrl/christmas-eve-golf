@@ -48,6 +48,7 @@
     return c;
   }
   function now() { return Date.now() + clockOffset; }
+  var reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   function course() { return state && state.course; }
   function holeInfo(n) { var c = course(); return c ? c.holes.find(function (h) { return h.n === n; }) : null; }
   function parOf(n) { var h = holeInfo(n); return h ? h.par : 4; }
@@ -133,7 +134,8 @@
   function toast(msg) {
     var t = document.getElementById('toast');
     t.textContent = msg; t.hidden = false;
-    clearTimeout(toast.t); toast.t = setTimeout(function () { t.hidden = true; }, 3500);
+    requestAnimationFrame(function () { t.classList.add('show'); });
+    clearTimeout(toast.t); toast.t = setTimeout(function () { t.classList.remove('show'); setTimeout(function () { if (!t.classList.contains('show')) t.hidden = true; }, 250); }, 3500);
   }
   function flushContests() {
     if (!cqueue.length || !auth || !auth.token || flushContests.busy) return;
@@ -192,6 +194,7 @@
     es.addEventListener('chatdel', function (m) {
       try { var id = JSON.parse(m.data).id; chat = chat.filter(function (x) { return x.id !== id; }); saveChat(); if (route().name === 'chat') render(); updateBadge(); } catch (e) {}
     });
+    es.addEventListener('chatreload', function () { loadChat(); });
     es.addEventListener('chatclear', function () { chat = []; saveChat(); if (route().name === 'chat') render(); updateBadge(); });
     es.addEventListener('open', function () { if (auth && auth.token) { loadChat(); flushChat(); } });
     es.onerror = function () { live = false; setSync(); };
@@ -211,13 +214,53 @@
     render();
   }
 
+  /* ---------- weather on Christmas Eve ---------- */
+  var weather = LS.get('wx', null);
+  function loadWeather() {
+    if (!auth || !auth.token || loadWeather.busy) return;
+    if (weather && Date.now() - (weather.fetched || 0) < 20 * 60000) return;
+    loadWeather.busy = true;
+    api('/api/weather').then(function (w) { w.fetched = Date.now(); weather = w; LS.set('wx', w); loadWeather.busy = false; if (route().name === 'home') render(); })
+      .catch(function () { loadWeather.busy = false; });
+  }
+  var WX = {
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>',
+    part: '<path d="M8 3.5v1.3M3.5 8h1.3M4.8 4.8l.9.9M11.2 4.8l-.9.9"/><path d="M10.6 9.2A3.5 3.5 0 1 0 5.4 12"/><path d="M8 19h9a3.5 3.5 0 0 0 .5-7 5 5 0 0 0-9.6 1.2A3 3 0 0 0 8 19z"/>',
+    cloud: '<path d="M7 19h10a4 4 0 0 0 .6-8 6 6 0 0 0-11.5 1.6A3.3 3.3 0 0 0 7 19z"/>',
+    fog: '<path d="M7 14h10a4 4 0 0 0 .6-8 6 6 0 0 0-11.5 1.6"/><path d="M4 17h16M6 20.5h12"/>',
+    rain: '<path d="M7 15h10a4 4 0 0 0 .6-8 6 6 0 0 0-11.5 1.6A3.3 3.3 0 0 0 7 15z"/><path d="m8 18-1 2.5M12 18l-1 2.5M16 18l-1 2.5"/>',
+    snow: '<path d="M7 15h10a4 4 0 0 0 .6-8 6 6 0 0 0-11.5 1.6A3.3 3.3 0 0 0 7 15z"/><path d="M8 18.5h.01M12 20h.01M16 18.5h.01M10 21.5h.01M14 21.5h.01"/>',
+    storm: '<path d="M7 15h10a4 4 0 0 0 .6-8 6 6 0 0 0-11.5 1.6A3.3 3.3 0 0 0 7 15z"/><path d="m12.5 15-2 3.5h3l-2 3.5"/>',
+    wait: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 9.5h16M8.5 3v4M15.5 3v4"/>'
+  };
+  function wxKind(c) { return c <= 1 ? 'sun' : c === 2 ? 'part' : c === 3 ? 'cloud' : c <= 48 ? 'fog' : c <= 67 || (c >= 80 && c <= 82) ? 'rain' : c <= 86 ? 'snow' : 'storm'; }
+  function wxWord(c) { return c <= 1 ? 'Clear' : c === 2 ? 'Some cloud' : c === 3 ? 'Cloudy' : c <= 48 ? 'Fog' : c <= 57 ? 'Drizzle' : c <= 67 ? 'Rain' : c <= 77 ? 'Snow' : c <= 82 ? 'Showers' : c <= 86 ? 'Snow showers' : 'Thunder'; }
+  function wxIcon(k) { return '<svg class="wxi wxi-' + k + '" viewBox="0 0 24 24" aria-hidden="true">' + WX[k] + '</svg>'; }
+  function weatherPill() {
+    loadWeather();
+    var w = weather;
+    if (!w || w.status === 'unavailable' || w.status === 'past') return '';
+    if (w.status === 'pending') {
+      var day = new Date(w.availableFrom + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+      return '<div class="wx wx-wait">' + wxIcon('wait') + '<span>Horsham forecast for Christmas Eve appears from <b>' + day + '</b></span></div>';
+    }
+    var d = w.day;
+    return '<button type="button" class="wx" data-act="wx" aria-expanded="' + !!ui.wx + '" aria-label="Christmas Eve weather in Horsham: ' + wxWord(d.code) + ', high ' + d.max + ' degrees, low ' + d.min + ', ' + d.rain + ' percent chance of rain, wind ' + d.wind + ' miles per hour">' +
+      wxIcon(wxKind(d.code)) + '<span class="wxt"><b>' + d.max + '°</b><span class="wxlo">' + d.min + '°</span></span>' +
+      '<span class="wxd"><b>' + wxWord(d.code) + '</b><span>' + d.rain + '% rain · ' + d.wind + ' mph wind</span></span>' +
+      '<svg class="wxchev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>' +
+      '<div class="wxhours"' + (ui.wx ? '' : ' hidden') + '>' + w.hours.map(function (h) {
+        return '<div><span>' + (h.hour % 12 || 12) + (h.hour < 12 ? 'am' : 'pm') + '</span>' + wxIcon(wxKind(h.code)) + '<b>' + h.temp + '°</b><small>' + h.rain + '%</small></div>';
+      }).join('') + '<p>Horsham, Christmas Eve · updates through the day</p></div>';
+  }
+
   /* ---------- group chat ---------- */
   function saveChat() { LS.set('chat', chat.slice(-300)); LS.set('chatOut', chatOut); }
-  function unread() { var mid = me() && me().id; return chat.filter(function (m) { return m.at > lastRead && m.pid !== mid; }).length; }
+  function unread() { var mid = me() && me().id; return chat.filter(function (m) { return m.kind !== 'feed' && m.at > lastRead && m.pid !== mid; }).length; }
   function markRead() { if (chat.length) { lastRead = Math.max(lastRead, chat[chat.length - 1].at); LS.set('chatRead', lastRead); } }
   function updateBadge() {
     var n = unread(), b = document.getElementById('chatbadge');
-    if (b) { b.hidden = !n; b.textContent = n > 99 ? '99+' : n; }
+    if (b) { var was = Number(b.dataset.n || 0); b.hidden = !n; b.textContent = n > 99 ? '99+' : n; b.dataset.n = n; if (n > was && !reduceMotion) b.animate([{ transform: 'scale(1.6)' }, { transform: 'scale(1)' }], { duration: 350, easing: 'cubic-bezier(.2,.8,.2,1)' }); }
     var hb = document.getElementById('homechatbadge'); if (hb) { hb.hidden = !n; hb.textContent = n + ' new'; }
   }
   function loadChat() {
@@ -263,19 +306,46 @@
     var y = new Date(now() - 86400000); if (d.toDateString() === y.toDateString()) return 'Yesterday';
     return d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
   }
+  var FEEDI = {
+    birdie: '<circle cx="12" cy="12" r="7"/>',
+    eagle: '<circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="9"/>',
+    ace: '<circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+    match: '<path d="M7 4h10v5a5 5 0 0 1-10 0zM9 21h6M12 14v7"/>',
+    trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM7 6H4v1.5A3.5 3.5 0 0 0 7.5 11M17 6h3v1.5a3.5 3.5 0 0 1-3.5 3.5"/>',
+    flag: '<path d="M6 21V4M6 4l11 4.5L6 13"/>',
+    drive: '<path d="M3 18c4-9 11-12 18-12"/><circle cx="20" cy="6" r="1.6" fill="currentColor"/>',
+    pin: '<path d="M8 20V4l9 3.5L8 11"/><ellipse cx="11" cy="20" rx="6" ry="1.6"/>',
+    star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+    up: '<path d="m5 15 7-7 7 7"/>'
+  };
   function chatView() {
     var mid = me().id, canDelete = me().organiser;
-    var all = chat.concat(chatOut.map(function (o) { return { id: 'out-' + o.cid, pid: mid, name: me().name, text: o.text, at: o.at, pending: true }; }));
-    var html = '<div class="chathead"><h1>Chat</h1><p class="muted small">Everyone in the group can see these messages.' + (full() ? '' : ' Teams aren’t shown until 23 December.') + '</p></div>';
-    if (!all.length) html += '<p class="muted chatempty">No messages yet. Say hello!</p>';
+    var filter = full() ? (ui.chatFilter || LS.get('chatFilter', 'all')) : 'msgs';
+    var all = chat.concat(chatOut.map(function (o) { return { id: 'out-' + o.cid, pid: mid, name: me().name, text: o.text, at: o.at, pending: true }; }))
+      .filter(function (m) { return filter === 'all' || (filter === 'feed' ? m.kind === 'feed' : m.kind !== 'feed'); });
+    var seen = render.seenChat, firstPaint = !seen;
+    render.seenChat = {};
+    var html = '<div class="chathead"><h1>Chat</h1>' +
+      (full() ? '<div class="chips" role="group" aria-label="Show">' + [['all', 'Everything'], ['msgs', 'Messages'], ['feed', 'Live feed']].map(function (c) {
+        return '<button type="button" data-chatfilter="' + c[0] + '" aria-pressed="' + (filter === c[0]) + '">' + c[1] + '</button>';
+      }).join('') + '</div>' : '<p class="muted small">Everyone in the group can see these messages. Teams aren’t shown until 23 December.</p>') + '</div>';
+    if (!all.length) html += '<p class="muted chatempty">' + (filter === 'feed' ? 'Birdies, match results and leaders will appear here as they happen.' : 'No messages yet. Say hello!') + '</p>';
     var lastDay = '', prev = null;
     html += '<ol class="msgs">' + all.map(function (m) {
       var day = chatDay(m.at), out = '';
       if (day !== lastDay) { out += '<li class="day"><span>' + day + '</span></li>'; lastDay = day; prev = null; }
+      var isNew = !firstPaint && !seen[m.id];
+      render.seenChat[m.id] = 1;
+      if (m.kind === 'feed') {
+        prev = null;
+        return out + '<li class="feed' + (isNew ? ' new' : '') + ' fi-' + esc(m.icon) + '"><span class="fic"><svg viewBox="0 0 24 24" aria-hidden="true">' + (FEEDI[m.icon] || FEEDI.flag) + '</svg></span>' +
+          '<span class="ftx">' + esc(m.text) + '</span><span class="fmeta">' + chatTime(m.at) +
+          (canDelete ? ' <button type="button" class="del" data-delmsg="' + m.id + '" aria-label="Delete this update">×</button>' : '') + '</span></li>';
+      }
       var mine = m.pid === mid;
       var grouped = prev && prev.pid === m.pid && m.at - prev.at < 5 * 60000;
       var p = full() && ev().players.find(function (x) { return x.id === m.pid; });
-      out += '<li class="msg' + (mine ? ' mine' : '') + (grouped ? ' grouped' : '') + (m.pending ? ' pending' : '') + '">' +
+      out += '<li class="msg' + (mine ? ' mine' : '') + (grouped ? ' grouped' : '') + (m.pending ? ' pending' : '') + (isNew ? ' new' : '') + '">' +
         (grouped || mine ? '' : '<div class="who">' + (p ? dot(p.team) : '') + esc(m.name) + (m.organiser ? ' <span class="org">organiser</span>' : '') + '</div>') +
         '<div class="bubble">' + esc(m.text).replace(/\n/g, '<br>') + '</div>' +
         '<div class="meta">' + (m.pending ? 'Waiting for signal…' : chatTime(m.at)) +
@@ -285,7 +355,7 @@
     }).join('') + '</ol>';
     html += '<form class="composer" id="chatform"><label for="chatin" class="sr">Message</label>' +
       '<textarea id="chatin" name="text" rows="1" maxlength="500" placeholder="Message everyone" enterkeyhint="send"></textarea>' +
-      '<button type="submit" class="send" aria-label="Send">Send</button></form>';
+      '<button type="submit" class="send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-6 16-2.5-6.5z"/></svg></button></form>';
     return html;
   }
 
@@ -447,7 +517,7 @@
     var open = state.phase === 'open';
     var t = m.team;
     var html = scene(false) + '<h1 class="xtitle">Christmas Eve Golf</h1><p class="xdate">Thursday 24 December</p>' +
-      '<p class="hello">Hi ' + esc(m.name) + '.</p>';
+      weatherPill() + '<p class="hello">Hi ' + esc(m.name) + '.</p>';
 
     if (!open) {
       html += '<section class="xcard"><h2>' + (m.organiser ? 'The app opens for players in' : 'The app opens in') + '</h2>' +
@@ -509,14 +579,14 @@
     var decided = st.rows.reduce(function (a, r) { return a + r.wonTotal; }, 0);
     var rows = st.rows.map(function (r) {
       var t = team(r.id);
-      return '<div class="team ' + r.id + '" style="background:' + t.colour + ';color:' + t.ink + '">' +
+      return '<div data-flip="' + r.id + '" class="team ' + r.id + '" style="background:' + t.colour + ';color:' + t.ink + '">' +
         '<div class="pos">' + r.rank + '</div>' +
         '<div><div class="nm">' + esc(r.name) + '</div>' +
         '<div class="det">Scramble ' + fmt(r.live.scramble) + (st.scramble.final ? '' : ' (live)') +
         ' · Pairs ' + fmt(r.live.alt) + ' · Singles ' + fmt(r.live.single) + (st.bonus.length ? ' · Bonus ' + fmt(r.won.bonus) : '') + (st.contests.some(function (c) { return c.rows.length; }) ? ' · Contests ' + fmt(r.live.contest) : '') + '</div></div>' +
         '<div class="pts"><b>' + fmt(r.wonTotal) + '</b><span>as it stands ' + fmt(r.liveTotal) + '</span></div></div>';
     }).join('');
-    var html = '<h1>Leaderboard</h1>' +
+    var html = (tv ? '<h1>Leaderboard</h1>' : boardTabs('board')) +
       '<p class="progress">' + fmt(decided) + ' of ' + fmt(st.totalPoints) + ' points decided' + (st.bonusPoints ? ', including ' + fmt(st.bonusPoints) + ' bonus' : '') +
       '. Big number is points won; “as it stands” counts every match as it is right now.</p>' +
       '<div class="board">' + rows + '</div>';
@@ -545,8 +615,13 @@
     var inPlay = st.matches.filter(function (m) { return m.started && !m.finished; });
     var allDone = st.matches.every(function (m) { return m.finished; });
     html += '<h2>Matches in play</h2>' + (inPlay.length ? inPlay.map(matchCard).join('') :
-      '<p class="muted">' + (allDone ? 'All matches are finished. See the Matches page for every result.' : 'No matches in play right now. Pairs start on hole 7.') + '</p>');
+      '<p class="muted">' + (allDone ? 'All matches are finished. Tap Matches above for every result.' : 'No matches in play right now. Pairs start on hole 7.') + '</p>');
     return html;
+  }
+  function boardTabs(which) {
+    return '<h1 class="sr">' + (which === 'board' ? 'Leaderboard' : 'Matches') + '</h1><div class="seg boardseg" role="group" aria-label="Show">' +
+      '<button type="button" data-boardtab="board" aria-pressed="' + (which === 'board') + '">Standings</button>' +
+      '<button type="button" data-boardtab="matches" aria-pressed="' + (which === 'matches') + '">Matches</button></div>';
   }
   function matchCard(m) {
     var strip = m.holes.map(function (h) {
@@ -561,7 +636,7 @@
   }
   function matchesView() {
     var st = S.standings(ev(), scores(), bonus(), contestsState());
-    return '<h1>Matches</h1><h2>Alternate shot · holes 7–12</h2>' + st.matches.filter(function (m) { return m.kind === 'alt'; }).map(matchCard).join('') +
+    return boardTabs('matches') + '<h2>Alternate shot · holes 7–12</h2>' + st.matches.filter(function (m) { return m.kind === 'alt'; }).map(matchCard).join('') +
       '<h2>Singles · holes 13–18</h2>' + st.matches.filter(function (m) { return m.kind === 'single'; }).map(matchCard).join('');
   }
 
@@ -602,7 +677,7 @@
   function holePicker(kind, holes, cell) {
     return '<div class="holes" role="group" aria-label="Holes">' + holes.map(function (h) {
       var c = cell(h);
-      return '<button type="button" data-hole="' + h + '" aria-pressed="' + (ui.hole[kind] === h) + '" class="' + (c.cls || '') + '" aria-label="Hole ' + h + (typeof c.v === 'number' ? ', ' + c.v + ', ' + nameOf(c.v, parOf(h)) : '') + '">' +
+      return '<button type="button" data-hole="' + h + '" aria-pressed="' + (ui.hole[kind] === h) + '" class="' + (c.cls || '') + (ui.justSaved === kind + h ? ' saved' : '') + '" aria-label="Hole ' + h + (typeof c.v === 'number' ? ', ' + c.v + ', ' + nameOf(c.v, parOf(h)) : '') + '">' +
         '<small>' + h + '</small><b>' + mark(c.v, parOf(h)) + '</b></button>';
     }).join('') + '</div>';
   }
@@ -787,7 +862,7 @@
     document.body.classList.toggle('tv', tv);
     document.body.classList.toggle('xmas', !tv && (r.name === 'home' || r.name === 'login' || !auth));
     document.getElementById('tabs').hidden = !(auth && auth.token && isFull);
-    var tab = { home: 'home', board: 'board', matches: 'matches', card: 'card', chat: 'chat' }[r.name] || '';
+    var tab = { home: 'home', board: 'board', matches: 'board', card: 'card', chat: 'chat' }[r.name] || '';
     document.querySelectorAll('.tabs a').forEach(function (a) {
       if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
@@ -811,7 +886,16 @@
     if (same) app.querySelectorAll('input, textarea').forEach(function (el) { if (el.type !== 'submit' && el.id !== 'chatin' && (el.id || el.name)) keep[el.id || el.name] = el.value; });
     if (focusId && document.activeElement.selectionStart !== undefined) { try { sel = [document.activeElement.selectionStart, document.activeElement.selectionEnd]; } catch (e) {} }
     var y = window.scrollY;
+    var before = {};
+    if (same) app.querySelectorAll('[data-flip]').forEach(function (el) { before[el.dataset.flip] = { top: el.getBoundingClientRect().top, pts: (el.querySelector('.pts b') || {}).textContent }; });
     app.innerHTML = html;
+    if (!same && !reduceMotion) { app.classList.remove('enter'); void app.offsetWidth; app.classList.add('enter'); }
+    if (same && !reduceMotion) app.querySelectorAll('[data-flip]').forEach(function (el) {
+      var b = before[el.dataset.flip]; if (!b) return;
+      var dy = b.top - el.getBoundingClientRect().top;
+      if (Math.abs(dy) > 2) el.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], { duration: 450, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      var pb = el.querySelector('.pts b'); if (pb && b.pts !== undefined && pb.textContent !== b.pts) pb.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    });
     Object.keys(keep).forEach(function (k) { var el = document.getElementById(k) || app.querySelector('[name="' + k + '"]'); if (el && keep[k] !== '' && el.value === '' ) el.value = keep[k]; });
     var ci = document.getElementById('chatin'); if (ci && ui.chatDraft && !ci.value) ci.value = ui.chatDraft;
     if (focusId) { var f = document.getElementById(focusId) || app.querySelector('[name="' + focusId + '"]'); if (f) { f.focus({ preventScroll: true }); if (sel) try { f.setSelectionRange(sel[0], sel[1]); } catch (e) {} } }
@@ -845,7 +929,8 @@
     render();
     if (key !== lastRoute) {
       lastRoute = key;
-      if (r.name === 'chat') { markRead(); updateBadge(); loadChat(); scrollChat(true); }
+      render.seenChat = null;
+      if (r.name === 'chat') { render(); markRead(); updateBadge(); loadChat(); scrollChat(true); }
       else { window.scrollTo(0, 0); app.focus({ preventScroll: true }); }
     }
   }
@@ -875,6 +960,9 @@
       });
       return;
     }
+    if (d.chatfilter) { ui.chatFilter = d.chatfilter; LS.set('chatFilter', d.chatfilter); render(); scrollChat(true); return; }
+    if (d.boardtab) { location.hash = d.boardtab === 'matches' ? '#/matches' : '#/board'; return; }
+    if (d.act === 'wx') { ui.wx = !ui.wx; render(); var wb = app.querySelector('.wx'); if (wb) wb.focus(); return; }
     if (d.act === 'guide') { ui.guide = !ui.guide; render(); var gb = app.querySelector('[data-act="guide"]'); if (gb) gb.focus(); return; }
     if (d.act === 'info') { ui.info = !ui.info; render(); var ib = app.querySelector('.info'); if (ib) ib.focus(); return; }
     if (d.act === 'logout') {
@@ -887,7 +975,7 @@
     if (d.step) {
       var k = ui.seg + ui.hole[ui.seg];
       ui.draft[k] = Math.max(1, Math.min(15, (ui.draft[k] || parOf(ui.hole[ui.seg])) + Number(d.step)));
-      var out = app.querySelector('.stepper output'); if (out) out.textContent = ui.draft[k];
+      var out = app.querySelector('.stepper output'); if (out) { out.textContent = ui.draft[k]; if (!reduceMotion) out.animate([{ transform: 'scale(1.18)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'ease-out' }); }
       var sn = document.getElementById('sname'), hp = parOf(ui.hole[ui.seg]);
       if (sn) { sn.textContent = nameOf(ui.draft[k], hp); sn.className = 'sname ' + S.scoreName(ui.draft[k], hp).key; }
       return;
@@ -898,6 +986,7 @@
       var keyId = kind === 'scramble' ? captainTeam(me().id).id : me().id;
       var val = d.clear ? null : d.set ? Number(d.set) : ui.draft[kind + hole];
       delete ui.draft[kind + hole];
+      ui.justSaved = kind + hole; setTimeout(function () { ui.justSaved = null; }, 900);
       addScore(kind, keyId, hole, val);
       if (d.save) {
         var holes = kind === 'scramble' ? ev().scramble.holes : kind === 'alt' ? ev().alternate.holes : ev().singles.holes;

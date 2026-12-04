@@ -223,3 +223,42 @@ test('nearest the pin: shortest distance wins, ties share the point', () => {
   assert.strictEqual(r.rows[0].value, 6.5);
   assert.deepStrictEqual(r.teamPoints, { blue: 0.5, red: 0.5 });
 });
+
+const Feed = require('../feed.js');
+test('live feed: birdies, results, leader, and corrections take posts away', () => {
+  const sc = empty();
+  let prev = Feed.snapshot(ev, sc, [], {});
+  assert.deepStrictEqual(Object.keys(prev), []);
+  put(sc.single, 'pat', 13, 2); put(sc.single, 'td', 13, 3);          // par 3: Pat birdie
+  let next = Feed.snapshot(ev, sc, [], {});
+  let d = Feed.diff(prev, next);
+  assert.deepStrictEqual(d.add.map(x => x.text), ['Pat birdied the 13th']);
+  prev = next;
+  put(sc.single, 'pat', 13, 3);                                        // corrected to par
+  d = Feed.diff(prev, Feed.snapshot(ev, sc, [], {}));
+  assert.strictEqual(d.add.length, 0);
+  assert.strictEqual(d.remove.length, 1);
+  // TD wins 4&2, Red leads
+  const sc2 = empty();
+  [13, 14, 15, 16].forEach(h => { put(sc2.single, 'td', h, 4); put(sc2.single, 'pat', h, 5); });
+  const texts = Feed.diff({}, Feed.snapshot(ev, sc2, [], {})).add.map(x => x.text);
+  assert.ok(texts.includes('Singles: TD beat Pat 4&2, point to Red'), texts.join(' | '));
+  assert.ok(texts.includes('Red move into the lead with 1 point'), texts.join(' | '));
+  // pairs: both partners entering a birdie is announced once
+  const sc3 = empty();
+  put(sc3.alt, 'pat', 8, 2); put(sc3.alt, 'bown', 8, 2);
+  const pairs = Feed.diff({}, Feed.snapshot(ev, sc3, [], {})).add.map(x => x.text);
+  assert.deepStrictEqual(pairs, ['Pat and Bown birdied the 8th']);
+  // disputed pairs score is not announced
+  put(sc3.alt, 'bown', 8, 3);
+  assert.deepStrictEqual(Feed.diff({}, Feed.snapshot(ev, sc3, [], {})).add.length, 0);
+});
+
+test('live feed: scramble eagle and hole in one wording', () => {
+  const sc = empty();
+  put(sc.scramble, 'blue', 4, 3);                                       // par 5
+  put(sc.single, 'luke', 16, 1);                                        // par 3
+  const t = Feed.diff({}, Feed.snapshot(ev, sc, [], {})).add.map(x => x.text);
+  assert.ok(t.includes('Blue made an eagle on the 4th in the scramble'), t.join(' | '));
+  assert.ok(t.includes('Hole in one! Luke on the 16th'), t.join(' | '));
+});

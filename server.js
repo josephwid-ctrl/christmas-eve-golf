@@ -9,6 +9,8 @@ const path = require('path');
 const crypto = require('crypto');
 const ev = require('./event.js');
 const S = require('./public/scoring.js');
+const Feed = require('./feed.js');
+const Weather = require('./weather.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -47,6 +49,7 @@ function load() {
   db.bonus = db.bonus || [];
   db.contests = db.contests || freshContests();
   db.chat = db.chat || [];
+  if (!db.feedSnap) db.feedSnap = Feed.snapshot(ev, db.scores, db.bonus, db.contests); // start quietly
   db.auth = db.auth || {};
   db.auth.players = db.auth.players || {};
   const used = new Set(Object.values(db.auth.players).map(p => p.pin));
@@ -118,9 +121,32 @@ function broadcast() {
   });
 }
 setInterval(() => clients.forEach(c => { try { c.res.write(': ping\n\n'); } catch (e) { clients.delete(c); } }), 20000);
-function broadcastChat(type, data) {
+function broadcastChat(type, data, fullOnly) {
   const msg = 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n';
-  clients.forEach(c => { if (c.who.kind !== 'player') return; try { c.res.write(msg); } catch (e) { clients.delete(c); } });
+  clients.forEach(c => {
+    if (c.who.kind !== 'player') return;
+    if (fullOnly && !(isOpen() || c.who.organiser)) return;   // feed posts would give teams away
+    try { c.res.write(msg); } catch (e) { clients.delete(c); }
+  });
+}
+// Live feed: post what changed into the chat
+function updateFeed() {
+  let next;
+  try { next = Feed.snapshot(ev, db.scores, db.bonus, db.contests); } catch (e) { console.error('feed', e); return; }
+  const d = Feed.diff(db.feedSnap, next);
+  db.feedSnap = next;
+  d.remove.forEach(key => {
+    const gone = db.chat.filter(m => m.kind === 'feed' && m.key === key);
+    if (!gone.length) return;
+    db.chat = db.chat.filter(m => !(m.kind === 'feed' && m.key === key));
+    gone.forEach(m => broadcastChat('chatdel', { id: m.id }, true));
+  });
+  d.add.forEach((it, i) => {
+    const m = { id: crypto.randomBytes(6).toString('hex'), kind: 'feed', key: it.key, icon: it.icon, text: it.text, at: Date.now() + i };
+    db.chat.push(m);
+    if (db.chat.length > 1000) db.chat.shift();
+    broadcastChat('chat', m, true);
+  });
 }
 const chatTimes = new Map();
 // Push the opening to everyone the moment it happens.
@@ -215,7 +241,7 @@ function csv() {
   if (db.bonus.length) { lines.push([]); lines.push(['Bonus', 'Team', 'Points']); db.bonus.forEach(b => lines.push([b.label, teamById(b.team).name, b.points])); }
   return lines.map(l => l.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\n');
 }
-function changed() { db.version++; save(); broadcast(); }
+function changed() { db.version++; updateFeed(); save(); broadcast(); }
 
 /* ---------- routes ---------- */
 const server = http.createServer(async (req, res) => {
@@ -340,10 +366,16 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { error: 'Unknown action.' });
     }
 
+    if (p === '/api/weather' && req.method === 'GET') {
+      if (!w) return send(res, 401, { error: 'Log in to continue.' });
+      return send(res, 200, await Weather.forecast(ev.course, ev.eventDate));
+    }
+
     // Group chat: every logged-in player. Names only, so nothing gives teams away.
     if (p === '/api/chat' && req.method === 'GET') {
       if (!w) return send(res, 401, { error: 'Log in to continue.' });
-      return send(res, 200, { messages: db.chat.slice(-300) });
+      const full = isOpen() || w.organiser;
+      return send(res, 200, { messages: db.chat.filter(m => full || m.kind !== 'feed').slice(-300) });
     }
     if (p === '/api/chat' && req.method === 'POST') {
       if (!w || w.kind !== 'player') return send(res, 401, { error: 'Log in to chat.' });
@@ -369,7 +401,7 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req);
       const m = db.chat.find(x => x.id === b.id);
       if (!m) return send(res, 404, { error: 'That message was already deleted.' });
-      if (!(w.organiser || (w.kind === 'player' && m.pid === w.player.id))) return send(res, 401, { error: 'You can only delete your own messages.' });
+      if (!(w.organiser || (w.kind === 'player' && m.pid && m.pid === w.player.id))) return send(res, 401, { error: 'You can only delete your own messages.' });
       db.chat = db.chat.filter(x => x.id !== b.id);
       save();
       broadcastChat('chatdel', { id: b.id });
@@ -442,6 +474,8 @@ const server = http.createServer(async (req, res) => {
         fs.mkdirSync(DATA_DIR, { recursive: true });
         fs.writeFileSync(path.join(DATA_DIR, 'backup-' + Date.now() + '.json'), JSON.stringify(db));
         db.scores = freshScores();
+        db.chat = db.chat.filter(m => m.kind !== 'feed');
+        setTimeout(() => broadcastChat('chatreload', {}), 50);
         db.bonus = [];
         db.contests = freshContests();
         db.log.push({ at: Date.now(), by, what: 'Cleared all scores, bonus points and contests (backup saved)' });
@@ -450,6 +484,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/admin/chat-clear' && req.method === 'POST') {
         db.chat = [];
+        db.feedSnap = Feed.snapshot(ev, db.scores, db.bonus, db.contests);
         db.log.push({ at: Date.now(), by, what: 'Cleared the chat' });
         save();
         broadcastChat('chatclear', {});
